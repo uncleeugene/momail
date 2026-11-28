@@ -840,3 +840,149 @@ func TestCleanStalePartials(t *testing.T) {
 		t.Errorf("removed %d files with cleanup disabled", n)
 	}
 }
+
+// The remote offers a file from the start, but we hold part of it from an
+// interrupted session: we ask it to continue from there.
+func TestReceiverInitiatedResume(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	mkpart(t, cfg, "2:5020/2", true, "x.pkt", 10, "123", "abcd")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+
+	p.send(M_FILE, "x.pkt 10 123 0")
+	p.sendData([]byte("ABCDEFGHIJ")) // sent before the remote saw M_GET: ignored
+	if cmd, data := p.next(); cmd != M_GET || data != "x.pkt 10 123 4" {
+		t.Fatalf("expected M_GET \"x.pkt 10 123 4\", got %d %q", cmd, data)
+	}
+	p.send(M_FILE, "x.pkt 10 123 4")
+	p.sendData([]byte("efghij"))
+	if cmd, data := p.next(); cmd != M_GOT || data != "x.pkt 10 123" {
+		t.Fatalf("expected M_GOT, got %d %q", cmd, data)
+	}
+	p.finish(done)
+
+	got, _ := os.ReadFile(filepath.Join(cfg.SecureInbound, "x.pkt"))
+	if string(got) != "abcdefghij" {
+		t.Fatalf("received %q, want %q", got, "abcdefghij")
+	}
+}
+
+// A remote that ignores our M_GET and offers the file from the start again
+// gets it accepted from the start; a partial file of another version of the
+// file does not trigger a resume at all.
+func TestReceiverResumeFallbacks(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	mkpart(t, cfg, "2:5020/2", true, "x.pkt", 10, "123", "abcd")
+	mkpart(t, cfg, "2:5020/2", true, "y.pkt", 12, "1", "stale")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+
+	p.send(M_FILE, "x.pkt 10 123 0")
+	if cmd, _ := p.next(); cmd != M_GET {
+		t.Fatalf("expected M_GET, got %d", cmd)
+	}
+	p.send(M_FILE, "x.pkt 10 123 0")
+	p.sendData([]byte("0123456789"))
+	if cmd, _ := p.next(); cmd != M_GOT {
+		t.Fatalf("expected M_GOT for x.pkt from start, got %d", cmd)
+	}
+
+	p.send(M_FILE, "y.pkt 10 0 0")
+	p.sendData([]byte("0123456789"))
+	if cmd, data := p.next(); cmd != M_GOT || data != "y.pkt 10 0" {
+		t.Fatalf("expected M_GOT for y.pkt without resume, got %d %q", cmd, data)
+	}
+	p.finish(done)
+
+	for _, n := range []string{"x.pkt", "y.pkt"} {
+		got, _ := os.ReadFile(filepath.Join(cfg.SecureInbound, n))
+		if string(got) != "0123456789" {
+			t.Errorf("%s = %q", n, got)
+		}
+	}
+}
+
+// NR mode: the sender announces offset -1 and waits for our M_GET.
+func TestNonReliableModeOffset(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	mkpart(t, cfg, "2:5020/2", true, "r.pkt", 10, "7", "abc")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+
+	p.send(M_FILE, "n.pkt 5 7 -1")
+	if cmd, data := p.next(); cmd != M_GET || data != "n.pkt 5 7 0" {
+		t.Fatalf("expected M_GET from 0, got %d %q", cmd, data)
+	}
+	p.send(M_FILE, "n.pkt 5 7 0")
+	p.sendData([]byte("hello"))
+	if cmd, _ := p.next(); cmd != M_GOT {
+		t.Fatalf("expected M_GOT, got %d", cmd)
+	}
+
+	p.send(M_FILE, "r.pkt 10 7 -1")
+	if cmd, data := p.next(); cmd != M_GET || data != "r.pkt 10 7 3" {
+		t.Fatalf("expected M_GET from 3, got %d %q", cmd, data)
+	}
+	p.send(M_FILE, "r.pkt 10 7 3")
+	p.sendData([]byte("defghij"))
+	if cmd, _ := p.next(); cmd != M_GOT {
+		t.Fatalf("expected M_GOT, got %d", cmd)
+	}
+	p.finish(done)
+
+	if got, _ := os.ReadFile(filepath.Join(cfg.SecureInbound, "r.pkt")); string(got) != "abcdefghij" {
+		t.Fatalf("r.pkt = %q", got)
+	}
+}
+
+// The other direction: the remote holds part of our file and asks for the
+// rest with M_GET. We resend from that offset and delete the netmail once
+// it is confirmed.
+func TestSenderHonoursResumeRequest(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	netmail := writeNetmail(t, cfg, ".dut", "0123456789")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+	p.send(M_EOB, "")
+
+	cmd, args := p.readCmd()
+	if cmd != M_FILE {
+		t.Fatalf("expected M_FILE, got %d", cmd)
+	}
+	var name, ts string
+	var size int
+	fmt.Sscanf(args, "%s %d %s", &name, &size, &ts)
+	p.send(M_GET, fmt.Sprintf("%s %d %s 4", name, size, ts))
+
+	// Skip whatever was already in flight until the resent M_FILE.
+	want := fmt.Sprintf("%s %d %s 4", name, size, ts)
+	for {
+		c, data := p.read()
+		if c == M_FILE {
+			if string(data) != want {
+				t.Fatalf("resent M_FILE %q, want %q", data, want)
+			}
+			break
+		}
+	}
+	if c, data := p.read(); c != -1 || string(data) != "456789" {
+		t.Fatalf("expected rest of file, got %d %q", c, data)
+	}
+	p.send(M_GOT, fmt.Sprintf("%s %d %s", name, size, ts))
+	if cmd, _ := p.readCmd(); cmd != M_EOB {
+		t.Fatalf("expected M_EOB, got %d", cmd)
+	}
+	waitSession(t, done)
+
+	if _, err := os.Stat(netmail); !os.IsNotExist(err) {
+		t.Fatal("netmail not deleted after resumed transfer")
+	}
+}

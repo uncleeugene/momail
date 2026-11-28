@@ -88,7 +88,8 @@ type Session struct {
 	// to restart a file (M_GET) or skipping one, until its next M_FILE.
 	skipData bool
 
-	// resumeAsked records files we sent M_GET for, so we ask only once.
+	// resumeAsked records the temp paths of files we sent M_GET for, so we
+	// ask only once per file.
 	resumeAsked map[string]bool
 
 	// Remote addresses claimed in M_ADR
@@ -812,7 +813,9 @@ func (s *Session) handleFile(args string) error {
 	var offset int64
 	if len(parts) > 3 {
 		offset, err = strconv.ParseInt(parts[3], 10, 64)
-		if err != nil || offset < 0 || offset > size {
+		// -1: the sender is in non-reliable (NR) mode and waits for us
+		// to name the offset with M_GET.
+		if err != nil || offset < -1 || offset > size {
 			return fmt.Errorf("malformed M_FILE offset: %s", args)
 		}
 	}
@@ -827,6 +830,23 @@ func (s *Session) handleFile(args string) error {
 	var f *os.File
 	var claimed bool
 
+	// Receiver-initiated resume: if we hold part of this exact file (same
+	// node, name, size and time) from an interrupted session, ask the sender
+	// to continue from there (FTS-1026: M_GET) and ignore the data it sends
+	// until its new M_FILE. Asked once per file: a sender that offers it
+	// from the start again gets it accepted from the start.
+	if offset == -1 || (offset == 0 && !s.resumeAsked[tmpPath]) {
+		have := partialSize(tmpPath, size)
+		if offset == -1 || have > 0 {
+			if have > 0 {
+				log.Println(logutil.Info("Have %d of %d bytes of %s from an earlier session; asking remote to resume.", have, size, baseName))
+			}
+			s.resumeAsked[tmpPath] = true
+			s.skipData = true
+			return s.writeCommand(M_GET, fmt.Sprintf("%s %d %s %d", name, size, timestamp, have))
+		}
+	}
+
 	if offset > 0 {
 		// The remote wants to resume. We can continue only if we hold at
 		// least `offset` bytes of the file; otherwise ask it to restart from
@@ -836,14 +856,14 @@ func (s *Session) handleFile(args string) error {
 			have = info.Size()
 		}
 		if have < offset {
-			if s.resumeAsked[baseName] {
+			if s.resumeAsked[tmpPath] {
 				// We already asked once and the remote did not follow.
 				log.Println(logutil.Warn("Remote ignored our resume request for %s; skipping it.", baseName))
 				s.skipData = true
 				return s.writeCommand(M_SKIP, fmt.Sprintf("%s %d %s", name, size, timestamp))
 			}
 			log.Println(logutil.Warn("Cannot resume %s at offset %d: we have %d bytes. Asking remote to send from %d.", baseName, offset, have, have))
-			s.resumeAsked[baseName] = true
+			s.resumeAsked[tmpPath] = true
 			s.skipData = true
 			return s.writeCommand(M_GET, fmt.Sprintf("%s %d %s %d", name, size, timestamp, have))
 		}
@@ -1046,6 +1066,17 @@ func tempPartPath(tempDir string, owner *ftn.FidoAddress, secure bool, name stri
 		ts = 0
 	}
 	return filepath.Join(tempDir, node, fmt.Sprintf("%s.%d.%d.part", name, size, ts))
+}
+
+// partialSize returns how much of a file we can resume from tempPath: the
+// size of the partial file, or 0 if there is none or it is not shorter than
+// the file (a complete copy that never made it to inbound is received anew).
+func partialSize(tempPath string, size int64) int64 {
+	info, err := os.Stat(tempPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() >= size {
+		return 0
+	}
+	return info.Size()
 }
 
 // tempInUse holds the partial files being written by running sessions, so
