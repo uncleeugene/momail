@@ -83,6 +83,13 @@ type Session struct {
 	recvSize      int64
 	recvBytes     int64
 
+	// skipData is set while we ignore data frames: after asking the remote
+	// to restart a file (M_GET) or skipping one, until its next M_FILE.
+	skipData bool
+
+	// resumeAsked records files we sent M_GET for, so we ask only once.
+	resumeAsked map[string]bool
+
 	// Remote addresses claimed in M_ADR
 	remoteAddrs []*ftn.FidoAddress
 
@@ -167,6 +174,7 @@ func NewSession(conn net.Conn, cfg *config.Config, remoteLink *config.Link) *Ses
 		xferSignal:  make(chan struct{}, 1),
 
 		confirmedPaths: make(map[string]bool),
+		resumeAsked:    make(map[string]bool),
 	}
 }
 
@@ -254,6 +262,14 @@ func (s *Session) performHandshake() error {
 			// wait for M_PWD and answer it with M_OK or M_ERR. Neither side may
 			// start the file phase (M_FILE/M_EOB) before that exchange is done.
 			// Strict mailers abort with "Unrec: M_EOB" otherwise.
+			// When calling, the answering side must present the address we
+			// called; otherwise we may be talking to the wrong system, and
+			// its outbound would not be sent anyway.
+			if s.isOutgoing && !s.hasRemoteAddr(s.remoteLink.ParsedAddress) {
+				log.Println(logutil.Error("Called %s, but remote presented: %s", s.remoteLink.ParsedAddress, data))
+				s.writeCommand(M_ERR, fmt.Sprintf("Called address %s not presented", s.remoteLink.ParsedAddress))
+				return fmt.Errorf("handshake failed: remote did not present called address %s", s.remoteLink.ParsedAddress)
+			}
 			if s.isOutgoing && !s.pwdSent {
 				if err := s.sendPassword(); err != nil {
 					return fmt.Errorf("handshake failed: %w", err)
@@ -322,9 +338,17 @@ func (s *Session) performHandshake() error {
 		case M_OK:
 			log.Println(logutil.Muted("[Remote] OK: %s", data))
 			if s.isOutgoing && s.pwdSent && !authDone {
+				authDone = true
+				// "non-secure" means the remote did not check our password
+				// (it has none for us). The session is then unprotected and
+				// what we receive goes to the insecure inbound, unless the
+				// link has no password in our config either.
+				if s.remoteLink.Password != "" && strings.Contains(strings.ToLower(data), "non-secure") {
+					log.Println(logutil.Warn("Remote has no password for us: session is unprotected."))
+					break
+				}
 				s.activeLink = s.remoteLink
 				log.Println(logutil.Success("Remote accepted session parameters, session is authenticated."))
-				authDone = true
 			}
 		case M_ERR:
 			return fmt.Errorf("handshake failed, remote error: %s", data)
@@ -762,10 +786,11 @@ func (s *Session) findLink() *config.Link {
 
 func (s *Session) handleFile(args string) error {
 	if s.currentFile != nil {
-		if err := s.finishCurrentFile(); err != nil {
-			return err
-		}
+		// Every complete file is finished as soon as its last byte arrives,
+		// so an open file here was cut short by the remote.
+		s.abandonCurrentFile("remote started another file")
 	}
+	s.skipData = false
 
 	// M_FILE format: "filename size timestamp offset"
 	parts := strings.Fields(args)
@@ -774,14 +799,20 @@ func (s *Session) handleFile(args string) error {
 	}
 
 	name := parts[0]
-	size, sizeErr := strconv.ParseInt(parts[1], 10, 64)
+	size, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || size < 0 {
+		return fmt.Errorf("malformed M_FILE size: %s", args)
+	}
 	timestamp := "0"
 	if len(parts) > 2 {
 		timestamp = parts[2]
 	}
 	var offset int64
 	if len(parts) > 3 {
-		offset, _ = strconv.ParseInt(parts[3], 10, 64)
+		offset, err = strconv.ParseInt(parts[3], 10, 64)
+		if err != nil || offset < 0 || offset > size {
+			return fmt.Errorf("malformed M_FILE offset: %s", args)
+		}
 	}
 
 	// Security: Ensure we only write to the temp directory
@@ -792,28 +823,35 @@ func (s *Session) handleFile(args string) error {
 	tmpPath := filepath.Join(s.config.TempInbound, baseName)
 
 	var f *os.File
-	var err error
 
 	if offset > 0 {
-		// Attempt to resume
-		info, statErr := os.Stat(tmpPath)
-		if statErr == nil && info.Size() == offset {
-			// Valid resume
-			log.Println(logutil.Info("Resuming download for %s at offset %d", baseName, offset))
-			f, err = os.OpenFile(tmpPath, os.O_WRONLY, 0644)
-			if err == nil {
-				_, err = f.Seek(offset, io.SeekStart)
+		// The remote wants to resume. We can continue only if we hold at
+		// least `offset` bytes of the file; otherwise ask it to restart from
+		// what we have (FTS-1026: M_GET) and ignore its data until it does.
+		var have int64
+		if info, statErr := os.Stat(tmpPath); statErr == nil {
+			have = info.Size()
+		}
+		if have < offset {
+			if s.resumeAsked[baseName] {
+				// We already asked once and the remote did not follow.
+				log.Println(logutil.Warn("Remote ignored our resume request for %s; skipping it.", baseName))
+				s.skipData = true
+				return s.writeCommand(M_SKIP, fmt.Sprintf("%s %d %s", name, size, timestamp))
 			}
-		} else {
-			// Invalid resume conditions
-			if statErr != nil {
-				log.Println(logutil.Warn("Cannot resume %s: temp file not found. Starting from beginning.", baseName))
-			} else {
-				log.Println(logutil.Warn("Cannot resume %s: offset mismatch (expected %d, got %d). Starting from beginning.", baseName, offset, info.Size()))
-			}
-			// Fallback to creating a new file
-			offset = 0
-			f, err = os.Create(tmpPath)
+			log.Println(logutil.Warn("Cannot resume %s at offset %d: we have %d bytes. Asking remote to send from %d.", baseName, offset, have, have))
+			s.resumeAsked[baseName] = true
+			s.skipData = true
+			return s.writeCommand(M_GET, fmt.Sprintf("%s %d %s %d", name, size, timestamp, have))
+		}
+		log.Println(logutil.Info("Resuming download for %s at offset %d", baseName, offset))
+		f, err = os.OpenFile(tmpPath, os.O_WRONLY, 0644)
+		if err == nil {
+			// Drop anything we hold past the offset the remote sends from.
+			err = f.Truncate(offset)
+		}
+		if err == nil {
+			_, err = f.Seek(offset, io.SeekStart)
 		}
 	} else {
 		// Start from beginning
@@ -821,7 +859,11 @@ func (s *Session) handleFile(args string) error {
 	}
 
 	if err != nil {
-		s.writeCommand(M_SKIP, name) // Tell remote to skip this file
+		if f != nil {
+			f.Close()
+		}
+		s.skipData = true
+		s.writeCommand(M_SKIP, fmt.Sprintf("%s %d %s", name, size, timestamp)) // Tell remote to skip this file
 		return fmt.Errorf("failed to open/create file %s: %w", tmpPath, err)
 	}
 
@@ -831,21 +873,25 @@ func (s *Session) handleFile(args string) error {
 	s.recvSize = size
 	s.recvBytes = offset // Start counting from the offset
 
-	s.updateMonitor("Receiving", baseName, 0, size)
+	s.updateMonitor("Receiving", baseName, offset, size)
 	log.Println(logutil.Warn("Receiving %s (%d bytes)...", baseName, size))
 
 	// A file with nothing left to transfer (an empty file, or a resume at its
 	// full size) gets no data frames, so confirm it now. The remote waits for
 	// our M_GOT before it sends M_EOB.
-	if sizeErr == nil && s.recvBytes >= size {
+	if s.recvBytes >= size {
 		return s.finishCurrentFile()
 	}
 	return nil
 }
 
 func (s *Session) handleData(data []byte) error {
-	if s.currentFile == nil {
-		return nil // Ignore data if no file is open
+	if s.currentFile == nil || s.skipData {
+		return nil // No file open, or waiting for the remote to restart a file
+	}
+	if s.recvBytes+int64(len(data)) > s.recvSize {
+		s.abandonCurrentFile("remote sent more data than announced")
+		return fmt.Errorf("protocol error: %s is longer than its announced %d bytes", s.recvName, s.recvSize)
 	}
 	n, err := s.currentFile.Write(data)
 	if err != nil {
@@ -854,25 +900,30 @@ func (s *Session) handleData(data []byte) error {
 	s.recvBytes += int64(n)
 	s.updateMonitor("Receiving", s.recvName, s.recvBytes, s.recvSize)
 
-	if s.recvSize > 0 {
-		pct := float64(s.recvBytes) / float64(s.recvSize) * 100.0
-		fmt.Printf("\rReceiving %s: %.1f%% (%d/%d)...", s.recvName, pct, s.recvBytes, s.recvSize)
+	pct := float64(s.recvBytes) / float64(s.recvSize) * 100.0
+	fmt.Printf("\rReceiving %s: %.1f%% (%d/%d)...", s.recvName, pct, s.recvBytes, s.recvSize)
 
-		if s.recvBytes >= s.recvSize {
-			return s.finishCurrentFile()
-		}
-	} else {
-		fmt.Printf("\rReceiving %s: %d bytes...", s.recvName, s.recvBytes)
+	if s.recvBytes == s.recvSize {
+		return s.finishCurrentFile()
 	}
 	return nil
 }
 
+// abandonCurrentFile closes a file that did not arrive in full. The partial
+// file stays in the temp directory so a later session can resume it; it is
+// not moved to inbound and not confirmed.
+func (s *Session) abandonCurrentFile(reason string) {
+	fmt.Println() // Finish progress bar line
+	log.Println(logutil.Warn("%s incomplete (%d of %d bytes): %s. Keeping it for resume.", s.recvName, s.recvBytes, s.recvSize, reason))
+	s.currentFile.Close()
+	s.currentFile = nil
+}
+
 func (s *Session) handleEOB() error {
 	if s.currentFile != nil {
-		if err := s.finishCurrentFile(); err != nil {
-			return err
-		}
+		s.abandonCurrentFile("remote sent M_EOB")
 	}
+	s.skipData = false
 
 	log.Println(logutil.Info("Remote finished sending (M_EOB)."))
 
@@ -1340,10 +1391,16 @@ func (s *Session) sendFile(path string, sendAs string, offset int64, after After
 		}
 	}
 
+	// Never send more than announced, even if the file grows meanwhile.
+	src := io.LimitReader(f, info.Size()-offset)
 	buf := make([]byte, 4096)
 	sentBytes := offset
 	for {
-		n, err := f.Read(buf)
+		if reason := s.stopSending(name); reason != "" {
+			log.Println(logutil.Info("Stopped sending %s: %s.", name, reason))
+			return nil
+		}
+		n, err := src.Read(buf)
 		if err != nil {
 			if err == io.EOF {
 				break
@@ -1357,8 +1414,28 @@ func (s *Session) sendFile(path string, sendAs string, offset int64, after After
 		sentBytes += int64(n)
 		s.updateMonitor("Sending", name, sentBytes, info.Size())
 	}
+	if sentBytes < info.Size() {
+		return fmt.Errorf("%s shrank while sending (%d of %d bytes)", path, sentBytes, info.Size())
+	}
 	s.filesSent++
 	return nil
+}
+
+// stopSending reports why the file being sent should not be sent further: the
+// remote already confirmed or skipped it, or asked for it again from another
+// offset (M_GET; it is resent from the request queue). Empty means go on.
+func (s *Session) stopSending(name string) string {
+	s.xferMu.Lock()
+	defer s.xferMu.Unlock()
+	if !s.pendingAcks[name] {
+		return "remote already accepted or skipped it"
+	}
+	for _, r := range s.requestedFiles {
+		if r.SendAs == name {
+			return "remote asked to resend it from another offset"
+		}
+	}
+	return ""
 }
 
 func (s *Session) writeData(data []byte) error {

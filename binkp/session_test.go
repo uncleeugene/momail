@@ -539,3 +539,154 @@ func TestPollFileRemoved(t *testing.T) {
 		t.Fatal("poll file not removed")
 	}
 }
+
+// next returns the next command from momail, skipping M_NUL and M_EOB (when
+// momail has nothing to send, its M_EOB can come at any point).
+func (p *peer) next() (int, string) {
+	p.t.Helper()
+	for {
+		cmd, data := p.readCmd()
+		if cmd != M_EOB {
+			return cmd, data
+		}
+	}
+}
+
+// finish ends a session in which momail had nothing to send and checks that
+// it sends no further command (such as M_GOT) before closing.
+func (p *peer) finish(done <-chan error) {
+	p.t.Helper()
+	p.send(M_EOB, "")
+	for {
+		p.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		hdr := make([]byte, 2)
+		if _, err := io.ReadFull(p.conn, hdr); err != nil {
+			break // closed
+		}
+		v := binary.BigEndian.Uint16(hdr)
+		payload := make([]byte, v&0x7FFF)
+		io.ReadFull(p.conn, payload)
+		if v&0x8000 != 0 && payload[0] != M_EOB && payload[0] != M_NUL {
+			p.t.Fatalf("unexpected command %d %q at end of session", payload[0], payload[1:])
+		}
+	}
+	waitSession(p.t, done)
+}
+
+func TestResumeAtUnknownOffsetAsksForWhatWeHave(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	os.MkdirAll(cfg.TempInbound, 0755)
+	mkfile(t, filepath.Join(cfg.TempInbound, "x.pkt"), "abc")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+
+	p.send(M_FILE, "x.pkt 10 123 5")
+	if cmd, data := p.next(); cmd != M_GET || data != "x.pkt 10 123 3" {
+		t.Fatalf("expected M_GET \"x.pkt 10 123 3\", got %d %q", cmd, data)
+	}
+	p.sendData([]byte("zzzzz")) // in flight before the remote saw M_GET: ignored
+	p.send(M_FILE, "x.pkt 10 123 3")
+	p.sendData([]byte("defghij"))
+	if cmd, data := p.next(); cmd != M_GOT || data != "x.pkt 10 123" {
+		t.Fatalf("expected M_GOT, got %d %q", cmd, data)
+	}
+	p.finish(done)
+
+	got, _ := os.ReadFile(filepath.Join(cfg.SecureInbound, "x.pkt"))
+	if string(got) != "abcdefghij" {
+		t.Fatalf("received %q, want %q", got, "abcdefghij")
+	}
+}
+
+func TestResumeDropsBytesPastOffset(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	os.MkdirAll(cfg.TempInbound, 0755)
+	mkfile(t, filepath.Join(cfg.TempInbound, "x.pkt"), "abcXXXXXX")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+
+	p.send(M_FILE, "x.pkt 10 123 3")
+	p.sendData([]byte("defghij"))
+	if cmd, _ := p.next(); cmd != M_GOT {
+		t.Fatalf("expected M_GOT, got %d", cmd)
+	}
+	p.finish(done)
+
+	got, _ := os.ReadFile(filepath.Join(cfg.SecureInbound, "x.pkt"))
+	if string(got) != "abcdefghij" {
+		t.Fatalf("received %q, want %q", got, "abcdefghij")
+	}
+}
+
+// A file cut short by M_EOB is neither confirmed nor moved to inbound; the
+// partial file stays in temp for a later resume.
+func TestPartialFileAtEOBNotAccepted(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+	p.send(M_FILE, "y.pkt 10 0 0")
+	p.sendData([]byte("1234"))
+	p.finish(done)
+
+	if _, err := os.Stat(filepath.Join(cfg.SecureInbound, "y.pkt")); !os.IsNotExist(err) {
+		t.Fatal("partial file was moved to inbound")
+	}
+	if info, err := os.Stat(filepath.Join(cfg.TempInbound, "y.pkt")); err != nil || info.Size() != 4 {
+		t.Fatal("partial file not kept in temp for resume")
+	}
+}
+
+// "M_OK non-secure" after we sent a real password: the session is unprotected.
+func TestNonSecureOKGoesToInsecureInbound(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	p.send(M_ADR, "2:5020/2@fidonet")
+	p.readCmd() // M_ADR
+	p.readCmd() // M_PWD
+	p.send(M_OK, "non-secure")
+
+	p.send(M_FILE, "z.pkt 3 0 0")
+	p.sendData([]byte("zzz"))
+	if cmd, _ := p.next(); cmd != M_GOT {
+		t.Fatalf("expected M_GOT, got %d", cmd)
+	}
+	p.finish(done)
+
+	if _, err := os.Stat(filepath.Join(cfg.InsecureInbound, "z.pkt")); err != nil {
+		t.Fatal("file from non-secure session not in insecure inbound")
+	}
+	if _, err := os.Stat(filepath.Join(cfg.SecureInbound, "z.pkt")); !os.IsNotExist(err) {
+		t.Fatal("file from non-secure session went to secure inbound")
+	}
+}
+
+func TestCalledAddressMustBePresented(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	writeNetmail(t, cfg, ".dut", "for 5020/2 only")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	p.send(M_ADR, "2:5020/3@fidonet")
+	if cmd, _ := p.readCmd(); cmd != M_ADR {
+		t.Fatalf("expected M_ADR, got %d", cmd)
+	}
+	if cmd, data := p.readCmd(); cmd != M_ERR {
+		t.Fatalf("expected M_ERR, got %d %q", cmd, data)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("session succeeded without the called address")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not end")
+	}
+}
