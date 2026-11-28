@@ -12,9 +12,9 @@ import (
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
-	CheckOrigin: func(r *http.Request) bool {
-		return true // Allow all origins
-	},
+	// The API server's sameOrigin middleware rejects cross-site requests
+	// before they get here.
+	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
 // Client is a middleman between the websocket connection and the hub.
@@ -28,6 +28,10 @@ type Client struct {
 
 // Hub maintains the set of active clients and broadcasts messages to them.
 type Hub struct {
+	// backlog holds the most recent lines, sent to each new client so the
+	// dashboard's log is not empty when it opens.
+	backlog [][]byte
+
 	clients    map[*Client]bool
 	broadcast  chan []byte
 	register   chan *Client
@@ -36,6 +40,9 @@ type Hub struct {
 }
 
 var LogHub = newHub()
+
+// backlogSize is how many recent lines a new client receives.
+const backlogSize = 200
 
 func newHub() *Hub {
 	return &Hub{
@@ -53,6 +60,9 @@ func (h *Hub) Run() {
 		case client := <-h.register:
 			h.mu.Lock()
 			h.clients[client] = true
+			for _, line := range h.backlog { // the buffer holds backlogSize lines
+				client.send <- line
+			}
 			h.mu.Unlock()
 		case client := <-h.unregister:
 			h.mu.Lock()
@@ -62,6 +72,12 @@ func (h *Hub) Run() {
 			}
 			h.mu.Unlock()
 		case message := <-h.broadcast:
+			h.mu.Lock()
+			h.backlog = append(h.backlog, message)
+			if len(h.backlog) > backlogSize {
+				h.backlog = h.backlog[len(h.backlog)-backlogSize:]
+			}
+			h.mu.Unlock()
 			h.mu.RLock()
 			for client := range h.clients {
 				select {
@@ -98,7 +114,7 @@ func ServeWs(w http.ResponseWriter, r *http.Request) {
 		log.Println(logutil.Error("LogStream: Failed to upgrade to websocket: %v", err))
 		return
 	}
-	client := &Client{hub: LogHub, conn: conn, send: make(chan []byte, 256)}
+	client := &Client{hub: LogHub, conn: conn, send: make(chan []byte, backlogSize+256)}
 	client.hub.register <- client
 
 	log.Println(logutil.Debug("LogStream: Client %s connected", conn.RemoteAddr()))

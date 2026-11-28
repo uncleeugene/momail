@@ -102,13 +102,23 @@ MoMail includes a real-time web dashboard for monitoring sessions, queues, and l
 ![dashboard screenshot](screenshots/dashboard.png)
 
 1.  **Open in Browser:** `http://localhost:8080/dashboard`
-2.  **Authentication:** If you set an `api_token` in `config.yaml`, append it to the URL:
-    `http://localhost:8080/dashboard?token=YOUR_SECRET_TOKEN`
+2.  **Authentication:** If you set an `api_token` in `config.yaml`, the dashboard asks for it once and keeps it in a cookie. (Old `?token=` links still work: the token is moved into the cookie and removed from the address bar.)
 
 The dashboard allows you to:
-*   Monitor active BinkP sessions and traffic.
-*   View and manage the outbound mail queue.
-*   Watch live logs and control the mailer (scan, mute, etc).
+*   **Watch sessions live:** progress, transfer speed and time left for the file in progress. Every finished session shows why it failed (e.g. `remote did not present called address`), whether it was password-protected, and the files and bytes moved.
+*   **Browse the session history:** filter it by node or by failures. It is kept for 90 days in `session_history` (by default `sessions.jsonl` next to the log file) and survives restarts.
+*   **Manage the outbound queue:**
+    *   *Call now* calls a node without waiting for the next scan.
+    *   Each node can be expanded to list the files queued for it.
+    *   Flavors and suspensions can be changed.
+    *   Suspended nodes show why and until when.
+*   **Review your links:** the last success and last failure of every link in the config, and whether its sessions are secure.
+*   **Keep an eye on the system:** files waiting in inbound (a warning when the tosser seems to be stopped), partial transfers kept for resume (they can be deleted), disk space and nodelist age. Problems also show as a banner at the top.
+*   **Read traffic charts:** bytes and sessions per day for the last 7, 30 or 90 days, with a table view.
+*   **Follow the live log:** pause it, filter by level, search, and download it.
+*   **Control the mailer:** rescan, mute, reload the configuration. Dark mode follows the system and can be switched.
+
+**Security.** Without an `api_token`, the API and dashboard only listen on `127.0.0.1` and only answer requests addressed to `localhost`. That protects them against other web sites (cross-site requests, DNS rebinding). To reach the dashboard from another machine, set an `api_token`. With a token, the API listens on all interfaces; `api_listen` overrides the address either way. Requests that change anything must be JSON and come from the dashboard's own origin.
 
 ### Docker Support
 
@@ -122,11 +132,14 @@ docker build -t momail .
 ```bash
 docker run -d \
   -p 24554:24554 \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
+  -e MOMAIL_API_LISTEN=0.0.0.0 \
   -v $(pwd)/run:/app/run \
   --name momail \
   momail
   ```
+
+`MOMAIL_API_LISTEN=0.0.0.0` lets the dashboard listen inside the container, and `127.0.0.1:8080:8080` keeps it reachable from this machine only. To open it to the network, set an `api_token` in `config.yaml` and publish the port as `8080:8080`. `docker-compose.yaml` is set up the same way.
 
 ## Cross-Platform Notes
 
@@ -156,17 +169,17 @@ MoMail supports reloading its configuration without restarting the daemon. The m
 
         **Using `curl` (from Command Prompt):**
         ```cmd
-        curl -X POST http://localhost:8080/api/control -H "Content-Type: application/json" -d "{\"command\": \"reload\"}"
+        curl -X POST http://localhost:8080/api/control -H "Content-Type: application/json" -d "{\"action\": \"reload_config\"}"
         ```
 
         If you have set an `api_token` in your config, you must provide it as a Bearer token in the header:
         ```cmd
-        curl -X POST http://localhost:8080/api/control -H "Authorization: Bearer YOUR_SECRET_TOKEN" -H "Content-Type: application/json" -d "{\"command\": \"reload\"}"
+        curl -X POST http://localhost:8080/api/control -H "Authorization: Bearer YOUR_SECRET_TOKEN" -H "Content-Type: application/json" -d "{\"action\": \"reload_config\"}"
         ```
 
         **Using PowerShell:**
         ```powershell
-        Invoke-RestMethod -Uri http://localhost:8080/api/control -Method Post -Body '{"command": "reload"}' -ContentType 'application/json'
+        Invoke-RestMethod -Uri http://localhost:8080/api/control -Method Post -Body '{"action": "reload_config"}' -ContentType 'application/json'
         # With an API token:
-        # Invoke-RestMethod -Uri http://localhost:8080/api/control -Method Post -Body '{"command": "reload"}' -ContentType 'application/json' -Headers @{"Authorization"="Bearer YOUR_SECRET_TOKEN"}
+        # Invoke-RestMethod -Uri http://localhost:8080/api/control -Method Post -Body '{"action": "reload_config"}' -ContentType 'application/json' -Headers @{"Authorization"="Bearer YOUR_SECRET_TOKEN"}
         ```

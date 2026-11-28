@@ -7,11 +7,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"uncleeugene.kz/momail/config"
 	"uncleeugene.kz/momail/ftn"
+	"uncleeugene.kz/momail/monitor"
 )
 
 // peer is a minimal, strict binkp peer used to check what momail sends and
@@ -984,5 +986,21 @@ func TestSenderHonoursResumeRequest(t *testing.T) {
 
 	if _, err := os.Stat(netmail); !os.IsNotExist(err) {
 		t.Fatal("netmail not deleted after resumed transfer")
+	}
+}
+
+// The dashboard shows why a session failed.
+func TestFailedSessionReasonReachesMonitor(t *testing.T) {
+	link := config.Link{Address: "2:5020/7", Password: "secret"}
+	cfg := testConfig(t, link)
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	p.send(M_ADR, "2:5020/8@fidonet")
+	p.readCmd() // M_ADR
+	p.readCmd() // M_ERR
+	<-done
+
+	items, _ := monitor.Sessions(0, 50, "2:5020/7", false)
+	if len(items) == 0 || items[0].State != "Error" || !strings.Contains(items[0].Error, "did not present called address") {
+		t.Fatalf("monitor history: %+v", items)
 	}
 }

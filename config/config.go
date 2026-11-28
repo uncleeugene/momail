@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -87,11 +88,21 @@ type Config struct {
 	// SessionLog is the path to the separate session log file.
 	SessionLog string `yaml:"session_log"`
 
+	// SessionHistory is the file the dashboard's session history and
+	// traffic statistics are kept in (one JSON object per line, last 90
+	// days). Default: sessions.jsonl next to log_file; "off" disables it.
+	SessionHistory string `yaml:"session_history"`
+
 	// Port for the BinkP server (default: 24554)
 	Port int `yaml:"port"`
 
 	// APIPort is the port for the HTTP API server (optional).
 	APIPort int `yaml:"api_port"`
+
+	// APIListen is the address the API server listens on (without the port).
+	// Default: "127.0.0.1" (this machine only) when no api_token is set,
+	// all interfaces when one is.
+	APIListen string `yaml:"api_listen"`
 
 	// APIToken is the secret token required to access the API.
 	// If empty, the API is unprotected.
@@ -168,6 +179,22 @@ func Load(path string) (*Config, error) {
 
 	if cfg.LogFile == "" {
 		cfg.LogFile = "momail.log"
+	}
+
+	switch cfg.SessionHistory {
+	case "":
+		cfg.SessionHistory = filepath.Join(filepath.Dir(cfg.LogFile), "sessions.jsonl")
+	case "off":
+		cfg.SessionHistory = ""
+	}
+
+	// For containers: listen on all interfaces inside the container and let
+	// the port mapping decide who can connect (see docker-compose.yaml).
+	if v := os.Getenv("MOMAIL_API_LISTEN"); v != "" {
+		cfg.APIListen = v
+	}
+	if cfg.APIListen == "" && cfg.APIToken == "" {
+		cfg.APIListen = "127.0.0.1"
 	}
 
 	if cfg.NodelistFlags == "" {
