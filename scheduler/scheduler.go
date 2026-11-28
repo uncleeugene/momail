@@ -106,6 +106,12 @@ func Start(cfg *config.Config, initialScan bool) (shutdown func()) {
 		// Track last scan time to enforce minDelay
 		lastScan := time.Now().Add(-minDelay) // Allow immediate first scan
 
+		// Remove partial files of transfers that were never resumed, now and
+		// then hourly. Safe while sessions run: files in use are skipped.
+		binkp.CleanStalePartials(cfg)
+		cleanupTicker := time.NewTicker(time.Hour)
+		defer cleanupTicker.Stop()
+
 		// Initial scan
 		if initialScan {
 			ScanAndPoll(cfg)
@@ -139,6 +145,9 @@ func Start(cfg *config.Config, initialScan bool) (shutdown func()) {
 					return
 				}
 				log.Println(logutil.Error("Watcher error: %v", err))
+
+			case <-cleanupTicker.C:
+				binkp.CleanStalePartials(cfg)
 
 			case <-ticker.C:
 				if !monitor.HasActiveSessions() {
@@ -619,13 +628,9 @@ func calculateTotalSizeInFlow(path string) (int, int64, error) {
 	var totalSize int64
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line != "" && !strings.HasPrefix(line, "#") {
+		filePath, _, skip := binkp.ParseFlowLine(scanner.Text())
+		if !skip {
 			count++
-			filePath := line
-			if strings.HasPrefix(line, "^") {
-				filePath = line[1:]
-			}
 			if info, err := os.Stat(filePath); err == nil {
 				totalSize += info.Size()
 			}
