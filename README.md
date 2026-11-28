@@ -50,7 +50,7 @@ MoMail is a fresh take on the classic FTN mailer, designed for the modern age. B
 
 1.  **Clone the repository:**
     ```bash
-    git clone https://github.com/yourusername/momail.git
+    git clone https://github.com/uncleeugene/momail.git
     cd momail
     ```
 
