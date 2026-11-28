@@ -302,3 +302,240 @@ func TestEOBAfterSkipKeepsFile(t *testing.T) {
 		t.Fatal("skipped netmail was deleted")
 	}
 }
+
+func writeNetmail(t *testing.T, cfg *config.Config, ext, content string) string {
+	t.Helper()
+	outDir := filepath.Join(cfg.Outbound, "outbound")
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(outDir, fmt.Sprintf("%04x%04x%s", 5020, 2, ext))
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// outgoingHandshake plays the answering side of a password-protected session.
+func outgoingHandshake(t *testing.T, p *peer, adr string) {
+	t.Helper()
+	p.send(M_ADR, adr)
+	if cmd, _ := p.readCmd(); cmd != M_ADR {
+		t.Fatalf("expected M_ADR, got %d", cmd)
+	}
+	if cmd, _ := p.readCmd(); cmd != M_PWD {
+		t.Fatalf("expected M_PWD, got %d", cmd)
+	}
+	p.send(M_OK, "secure")
+}
+
+// receiveFile reads one M_FILE and its data frames and returns the name.
+func (p *peer) receiveFile() (string, int) {
+	p.t.Helper()
+	cmd, args := p.readCmd()
+	if cmd != M_FILE {
+		p.t.Fatalf("expected M_FILE, got %d %q", cmd, args)
+	}
+	var name string
+	var size int
+	fmt.Sscanf(args, "%s %d", &name, &size)
+	for got := 0; got < size; {
+		c, data := p.read()
+		if c != -1 {
+			p.t.Fatalf("expected data frame, got cmd %d", c)
+		}
+		got += len(data)
+	}
+	return name, size
+}
+
+// A typical outgoing call: the remote has nothing for us and sends M_EOB
+// straight away. Its M_GOT for our netmail arrives after that, and the
+// netmail must still be deleted.
+func TestNetmailDeletedWhenRemoteSentEOBFirst(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	netmail := writeNetmail(t, cfg, ".dut", "direct netmail packet")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+	p.send(M_EOB, "")
+
+	name, size := p.receiveFile()
+	time.Sleep(100 * time.Millisecond)
+	p.send(M_GOT, fmt.Sprintf("%s %d 0", name, size))
+	if cmd, _ := p.readCmd(); cmd != M_EOB {
+		t.Fatalf("expected M_EOB, got %d", cmd)
+	}
+	waitSession(t, done)
+
+	if _, err := os.Stat(netmail); !os.IsNotExist(err) {
+		t.Fatal("direct netmail was not deleted after M_GOT")
+	}
+}
+
+// Several netmail flavours in one session must go out under distinct names,
+// and each must be deleted by its own M_GOT. A remote that lists the same
+// AKA twice must not get the netmail twice.
+func TestNetmailFlavoursUniqueNamesAndNoDuplicates(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	crash := writeNetmail(t, cfg, ".cut", "crash")
+	direct := writeNetmail(t, cfg, ".dut", "direct")
+	normal := writeNetmail(t, cfg, ".out", "normal")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet 2:5020/2.0@fidonet")
+	p.send(M_EOB, "")
+
+	names := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		name, size := p.receiveFile()
+		if names[name] {
+			t.Fatalf("netmail name %s sent twice", name)
+		}
+		names[name] = true
+		p.send(M_GOT, fmt.Sprintf("%s %d 0", name, size))
+	}
+	if cmd, args := p.readCmd(); cmd != M_EOB {
+		t.Fatalf("expected M_EOB after 3 files, got %d %q", cmd, args)
+	}
+	waitSession(t, done)
+
+	for _, f := range []string{crash, direct, normal} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Fatalf("%s was not deleted", filepath.Base(f))
+		}
+	}
+}
+
+// writeFlow creates the files and a .flo for 2:5020/2 and returns the paths.
+func writeFlow(t *testing.T, cfg *config.Config, lines func(dir string) []string) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	outDir := filepath.Join(cfg.Outbound, "outbound")
+	os.MkdirAll(outDir, 0755)
+	flo := filepath.Join(outDir, fmt.Sprintf("%04x%04x.flo", 5020, 2))
+	content := ""
+	for _, l := range lines(dir) {
+		content += l + "\r\n"
+	}
+	if err := os.WriteFile(flo, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return flo, dir
+}
+
+func mkfile(t *testing.T, path, content string) string {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Confirmed entries leave the flow file ("^" deleted, "#" truncated),
+// skipped and missing ones are handled, and the flow file keeps only what
+// still has to go out.
+func TestFlowFileKeepsUnconfirmedEntries(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+
+	var delFile, keepFile, truncFile, skipFile string
+	flo, _ := writeFlow(t, cfg, func(dir string) []string {
+		delFile = mkfile(t, filepath.Join(dir, "a.pkt"), "aaaa")
+		keepFile = mkfile(t, filepath.Join(dir, "b.zip"), "bbbb")
+		truncFile = mkfile(t, filepath.Join(dir, "c.su0"), "cccc")
+		skipFile = mkfile(t, filepath.Join(dir, "d.tic"), "dddd")
+		return []string{
+			"^" + delFile,
+			keepFile,
+			"#" + truncFile,
+			skipFile,
+			"^" + filepath.Join(dir, "missing.pkt"),
+			"~" + filepath.Join(dir, "already-sent.zip"),
+		}
+	})
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+	p.send(M_EOB, "")
+
+	for i := 0; i < 4; i++ {
+		name, size := p.receiveFile()
+		if name == "d.tic" {
+			p.send(M_SKIP, fmt.Sprintf("%s %d 0", name, size))
+		} else {
+			p.send(M_GOT, fmt.Sprintf("%s %d 0", name, size))
+		}
+	}
+	if cmd, _ := p.readCmd(); cmd != M_EOB {
+		t.Fatalf("expected M_EOB, got %d", cmd)
+	}
+	waitSession(t, done)
+
+	if _, err := os.Stat(delFile); !os.IsNotExist(err) {
+		t.Error("^ file not deleted")
+	}
+	if info, err := os.Stat(truncFile); err != nil || info.Size() != 0 {
+		t.Error("# file not truncated")
+	}
+	if _, err := os.Stat(keepFile); err != nil {
+		t.Error("plain file was deleted")
+	}
+	data, err := os.ReadFile(flo)
+	if err != nil {
+		t.Fatalf("flow file removed although an entry was skipped: %v", err)
+	}
+	if got, want := string(data), skipFile+"\n"; got != want {
+		t.Errorf("flow file = %q, want %q", got, want)
+	}
+}
+
+// If the session breaks before M_GOT, the flow file and its files must stay.
+func TestFlowFileUntouchedWhenSessionDrops(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+
+	var bundle string
+	flo, _ := writeFlow(t, cfg, func(dir string) []string {
+		bundle = mkfile(t, filepath.Join(dir, "e.we1"), "eeee")
+		return []string{"^" + bundle}
+	})
+	before, _ := os.ReadFile(flo)
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+	p.receiveFile()
+	p.conn.Close()
+	<-done
+
+	after, err := os.ReadFile(flo)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("flow file changed: %q -> %q (%v)", before, after, err)
+	}
+	if _, err := os.Stat(bundle); err != nil {
+		t.Fatal("bundle deleted without M_GOT")
+	}
+}
+
+// An empty flow file is a poll; it must be removed after the session.
+func TestPollFileRemoved(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	outDir := filepath.Join(cfg.Outbound, "outbound")
+	os.MkdirAll(outDir, 0755)
+	poll := mkfile(t, filepath.Join(outDir, fmt.Sprintf("%04x%04x.clo", 5020, 2)), "")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+	if cmd, _ := p.readCmd(); cmd != M_EOB {
+		t.Fatalf("expected M_EOB, got %d", cmd)
+	}
+	p.send(M_EOB, "")
+	waitSession(t, done)
+
+	if _, err := os.Stat(poll); !os.IsNotExist(err) {
+		t.Fatal("poll file not removed")
+	}
+}

@@ -619,13 +619,9 @@ func calculateTotalSizeInFlow(path string) (int, int64, error) {
 	var totalSize int64
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line != "" && !strings.HasPrefix(line, "#") {
+		filePath, _, skip := binkp.ParseFlowLine(scanner.Text())
+		if !skip {
 			count++
-			filePath := line
-			if strings.HasPrefix(line, "^") {
-				filePath = line[1:]
-			}
 			if info, err := os.Stat(filePath); err == nil {
 				totalSize += info.Size()
 			}

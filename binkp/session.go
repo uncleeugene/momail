@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"uncleeugene.kz/momail/config"
@@ -50,12 +51,21 @@ var ErrRemoteBusy = errors.New("remote system is busy")
 // success is true if the session completed without error.
 var OnSessionEnd func(success bool)
 
+// AfterSend says what to do with a sent file once the remote confirms it.
+type AfterSend int
+
+const (
+	KeepFile     AfterSend = iota // plain flow file line, FREQ
+	DeleteFile                    // "^" or "-" in a flow file; netmail packets
+	TruncateFile                  // "#" in a flow file
+)
+
 // RequestedFile represents a file queued for sending via FREQ.
 type RequestedFile struct {
-	Path        string
-	SendAs      string // Optional: name to send as. If empty, uses filename.
-	DeleteAfter bool   // If true, delete file after sending.
-	Offset      int64  // Starting offset for partial transfers.
+	Path   string
+	SendAs string    // Optional: name to send as. If empty, uses filename.
+	After  AfterSend // What to do with the file once the remote confirms it.
+	Offset int64     // Starting offset for partial transfers.
 }
 
 // Session handles the state of a BinkP connection.
@@ -115,6 +125,14 @@ type Session struct {
 	// xferSignal wakes the sender when pendingAcks or requestedFiles change.
 	xferSignal chan struct{}
 
+	// confirmedPaths holds the paths of files the remote confirmed with M_GOT.
+	confirmedPaths map[string]bool
+
+	// flowFilesSent lists the flow files whose entries were offered in this
+	// session; they are updated from confirmedPaths when the session ends.
+	// Used only by the sender goroutine, and by Run after it has finished.
+	flowFilesSent []string
+
 	// Statistics
 	startTime     time.Time
 	filesReceived int
@@ -126,7 +144,7 @@ type Session struct {
 // SentFileInfo tracks information about a file sent during the session.
 type SentFileInfo struct {
 	OriginalPath string
-	DeleteAfter  bool
+	After        AfterSend
 }
 
 // NewSession creates a new BinkP session.
@@ -147,6 +165,8 @@ func NewSession(conn net.Conn, cfg *config.Config, remoteLink *config.Link) *Ses
 		sentFileMap: make(map[string]SentFileInfo),
 		pendingAcks: make(map[string]bool),
 		xferSignal:  make(chan struct{}, 1),
+
+		confirmedPaths: make(map[string]bool),
 	}
 }
 
@@ -220,7 +240,9 @@ func (s *Session) performHandshake() error {
 				if idx := strings.Index(p, "@"); idx != -1 {
 					p = p[:idx]
 				}
-				if addr, err := ftn.ParseFidoAddress(p, s.config.ParsedAddress.Zone); err == nil {
+				if addr, err := ftn.ParseFidoAddress(p, s.config.ParsedAddress.Zone); err == nil && !s.hasRemoteAddr(addr) {
+					// Skip repeats (e.g. "2:5020/2" and "2:5020/2.0"), or
+					// the same outbound would be sent once per copy.
 					s.remoteAddrs = append(s.remoteAddrs, addr)
 				}
 			}
@@ -362,6 +384,9 @@ func (s *Session) Run() (err error) {
 	// 4. Signal sender to stop and wait for it to finish
 	close(s.shutdown)
 	s.wg.Wait()
+
+	// Drop confirmed entries from the flow files; unconfirmed ones stay queued.
+	s.updateFlowFiles()
 
 	// 5. Determine final error state
 	if readerErr != nil && readerErr != errSessionFinished {
@@ -582,16 +607,25 @@ func (s *Session) handleGot(args string) error {
 	s.xferMu.Lock()
 	info, ok := s.sentFileMap[filename]
 	delete(s.pendingAcks, filename)
+	if ok {
+		s.confirmedPaths[info.OriginalPath] = true
+	}
 	s.xferMu.Unlock()
 	s.notifySender()
 
 	if ok {
 		log.Println(logutil.Success("Remote confirmed receipt of %s.", filename))
-		if info.DeleteAfter {
+		switch info.After {
+		case DeleteFile:
 			log.Println(logutil.Debug("Deleting original file: %s", info.OriginalPath))
 			if err := os.Remove(info.OriginalPath); err != nil {
 				// Log error but don't kill session. Maybe file was already gone.
 				log.Println(logutil.Warn("Failed to delete file after sending: %v", err))
+			}
+		case TruncateFile:
+			log.Println(logutil.Debug("Truncating original file: %s", info.OriginalPath))
+			if err := os.Truncate(info.OriginalPath, 0); err != nil {
+				log.Println(logutil.Warn("Failed to truncate file after sending: %v", err))
 			}
 		}
 	} else {
@@ -624,7 +658,7 @@ func (s *Session) handleGet(args string) error {
 	if ok {
 		if _, err := os.Stat(info.OriginalPath); err == nil {
 			log.Println(logutil.Info("Queuing requested resume for %s (original: %s, offset: %d)", name, filepath.Base(info.OriginalPath), offset))
-			s.queueRequest(RequestedFile{Path: info.OriginalPath, SendAs: name, Offset: offset, DeleteAfter: info.DeleteAfter})
+			s.queueRequest(RequestedFile{Path: info.OriginalPath, SendAs: name, Offset: offset, After: info.After})
 			return nil
 		}
 		log.Println(logutil.Warn("Remote requested resume for %s, but original file %s is gone.", name, info.OriginalPath))
@@ -690,6 +724,16 @@ func (s *Session) handleSkip(args string) error {
 		log.Println(logutil.Warn("Received M_SKIP for unknown file: %s", filename))
 	}
 	return nil
+}
+
+// hasRemoteAddr reports whether addr is already in the remote's address list.
+func (s *Session) hasRemoteAddr(addr *ftn.FidoAddress) bool {
+	for _, a := range s.remoteAddrs {
+		if *a == *addr {
+			return true
+		}
+	}
+	return false
 }
 
 // findLink attempts to find a configured link that matches one of the
@@ -957,7 +1001,7 @@ func (s *Session) sendFiles() error {
 	for _, addr := range s.remoteAddrs {
 		netmails := s.processNetmail(s.config, addr)
 		for _, item := range netmails {
-			if err := s.sendFile(item.Path, item.Filename, 0, true); err != nil {
+			if err := s.sendFile(item.Path, item.Filename, 0, DeleteFile); err != nil {
 				if os.IsNotExist(err) {
 					log.Println(logutil.Warn("Netmail file disappeared before sending: %s", item.Path))
 					continue
@@ -999,7 +1043,7 @@ func (s *Session) serveRequestsAndWaitForAcks() error {
 		s.xferMu.Unlock()
 
 		if req != nil {
-			if err := s.sendFile(req.Path, req.SendAs, req.Offset, req.DeleteAfter); err != nil {
+			if err := s.sendFile(req.Path, req.SendAs, req.Offset, req.After); err != nil {
 				if !os.IsNotExist(err) {
 					return err
 				}
@@ -1115,41 +1159,54 @@ func (s *Session) processNetmail(cfg *config.Config, remote *ftn.FidoAddress) []
 	for _, ext := range []string{".cut", ".dut", ".hut", ".out"} {
 		path := filepath.Join(baseDir, nameBase+ext)
 		if _, err := os.Stat(path); err == nil {
-			// Netmail bundles are sent as randomly named packet files. To ensure
-			// compatibility with older systems (like DOS), the name should be 8.3.
-			randomName := fmt.Sprintf("%x.pkt", uint32(time.Now().UnixNano()))
-			files = append(files, NetmailQueueItem{Path: path, Filename: randomName})
+			// Netmail bundles are sent as uniquely named packet files. To ensure
+			// compatibility with older systems (like DOS), the name is 8.3.
+			files = append(files, NetmailQueueItem{Path: path, Filename: nextPacketName()})
 		}
 	}
 	return files
 }
 
+// ParseFlowLine splits a flow file line into its file path and what to do
+// with the file after it is sent. skip is true for blank lines and for
+// entries marked as already sent ("~").
+func ParseFlowLine(line string) (path string, after AfterSend, skip bool) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", KeepFile, true
+	}
+	switch line[0] {
+	case '~':
+		return "", KeepFile, true
+	case '^', '-':
+		return line[1:], DeleteFile, false
+	case '#':
+		return line[1:], TruncateFile, false
+	case '@':
+		return line[1:], KeepFile, false
+	}
+	return line, KeepFile, false
+}
+
+// processFlowFile sends the files listed in a flow file. The flow file itself
+// is left alone here: updateFlowFiles removes the confirmed entries when the
+// session ends, so files the remote did not confirm stay queued.
 func (s *Session) processFlowFile(flowPath string) error {
 	log.Println(logutil.Debug("Processing flow file: %s", flowPath))
-	f, err := os.Open(flowPath)
+	data, err := os.ReadFile(flowPath)
 	if err != nil {
-		return nil // Skip if we can't open
+		return nil // Skip if we can't read it
 	}
-	defer f.Close()
+	s.flowFilesSent = append(s.flowFilesSent, flowPath)
 
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+	for _, line := range strings.Split(string(data), "\n") {
+		path, after, skip := ParseFlowLine(line)
+		if skip {
 			continue
 		}
-
-		deleteAfter := false
-		path := line
-		if strings.HasPrefix(line, "^") {
-			deleteAfter = true
-			path = line[1:]
-		}
-
-		// Send the file
-		if err := s.sendFile(path, "", 0, deleteAfter); err != nil {
-			// If the file is missing, we just skip it (and it will be removed from flow later)
-			// If it's a network error, we return it to abort the session.
+		if err := s.sendFile(path, "", 0, after); err != nil {
+			// A missing file is dropped from the flow file later.
+			// Anything else is a network error and aborts the session.
 			if os.IsNotExist(err) {
 				log.Println(logutil.Warn("File not found: %s", path))
 				continue
@@ -1157,14 +1214,85 @@ func (s *Session) processFlowFile(flowPath string) error {
 			return err
 		}
 	}
-
-	// If we processed the whole file without network error, delete the flow file
-	f.Close()
-	os.Remove(flowPath)
 	return nil
 }
 
-func (s *Session) sendFile(path string, sendAs string, offset int64, deleteAfter bool) error {
+// updateFlowFiles rewrites the flow files offered in this session, dropping
+// entries the remote confirmed and entries whose file no longer exists. A flow
+// file with nothing left is removed. The file is read again, so lines a
+// tosser appended during the session are kept.
+func (s *Session) updateFlowFiles() {
+	s.xferMu.Lock()
+	confirmed := make(map[string]bool, len(s.confirmedPaths))
+	for p := range s.confirmedPaths {
+		confirmed[p] = true
+	}
+	s.xferMu.Unlock()
+
+	done := make(map[string]bool)
+	for _, flowPath := range s.flowFilesSent {
+		if done[flowPath] {
+			continue
+		}
+		done[flowPath] = true
+
+		data, err := os.ReadFile(flowPath)
+		if err != nil {
+			continue
+		}
+		var keep []string
+		dropped := false
+		for _, line := range strings.Split(string(data), "\n") {
+			path, _, skip := ParseFlowLine(line)
+			if skip && strings.TrimSpace(line) == "" {
+				continue
+			}
+			if skip || confirmed[path] {
+				dropped = true
+				continue
+			}
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				dropped = true
+				continue
+			}
+			keep = append(keep, strings.TrimRight(line, "\r"))
+		}
+		if len(keep) == 0 {
+			// Everything went out, or it was an empty poll file.
+			if err := os.Remove(flowPath); err != nil {
+				log.Println(logutil.Warn("Failed to remove flow file %s: %v", flowPath, err))
+			}
+			continue
+		}
+		if !dropped {
+			continue // nothing was confirmed; leave the flow file as it is
+		}
+		log.Println(logutil.Info("%d file(s) in %s were not confirmed and stay queued.", len(keep), filepath.Base(flowPath)))
+		tmp := flowPath + ".tmp"
+		if err := os.WriteFile(tmp, []byte(strings.Join(keep, "\n")+"\n"), 0644); err != nil {
+			log.Println(logutil.Error("Failed to update flow file %s: %v", flowPath, err))
+			continue
+		}
+		if err := os.Rename(tmp, flowPath); err != nil {
+			log.Println(logutil.Error("Failed to update flow file %s: %v", flowPath, err))
+			os.Remove(tmp)
+		}
+	}
+}
+
+// packetSeq makes netmail packet names unique within the process, even when
+// the clock does not advance between two names (common on Windows).
+var packetSeq atomic.Uint32
+
+func init() {
+	packetSeq.Store(uint32(time.Now().UnixNano()))
+}
+
+func nextPacketName() string {
+	return fmt.Sprintf("%08x.pkt", packetSeq.Add(1))
+}
+
+func (s *Session) sendFile(path string, sendAs string, offset int64, after AfterSend) error {
 	// Open before announcing the file, so a file we cannot read is never
 	// offered with M_FILE and never left waiting for a confirmation.
 	f, err := os.Open(path)
@@ -1188,7 +1316,7 @@ func (s *Session) sendFile(path string, sendAs string, offset int64, deleteAfter
 	s.xferMu.Lock()
 	s.sentFileMap[name] = SentFileInfo{
 		OriginalPath: path,
-		DeleteAfter:  deleteAfter,
+		After:        after,
 	}
 	s.pendingAcks[name] = true
 	s.xferMu.Unlock()
