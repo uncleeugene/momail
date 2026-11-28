@@ -1,20 +1,12 @@
 openapi: 3.0.0
 info:
   title: MoMail API
-  description: |
+  description: >-
     API for monitoring and controlling the MoMail FTN mailer.
-
-    Authentication: when `api_token` is set, send it as `Authorization: Bearer <token>`
-    (or use the dashboard's cookie from `POST /api/login`). Without a token the API
-    listens on 127.0.0.1 and only answers requests addressed to localhost.
-
-    Requests that change state (POST, PATCH, DELETE with a body) must be
-    `application/json`; browser requests must come from the API's own origin.
-
-    Live streams (WebSocket, same origin): `/api/events` pushes
-    `{"type": "status", "data": AppStatus}` on every change (at most four times
-    a second, at least every 15 s); `/api/logstream` sends log lines as text,
-    starting with the most recent 200.
+    Requests that change state must be application/json; browser requests
+    must come from the API's own origin. Live updates are WebSockets on the
+    same origin: /api/events pushes {"type": "status", "data": AppStatus} on
+    every change, /api/logstream sends log lines as text.
   version: "0.3.0"
 servers:
   - url: http://localhost:8080
@@ -168,14 +160,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  total: { type: integer }
-                  offset: { type: integer }
-                  sessions:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/SessionInfo'
+                $ref: '#/components/schemas/SessionPage'
 
   /api/stats:
     get:
@@ -189,12 +174,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  days:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/DayStat'
+                $ref: '#/components/schemas/StatsResponse'
 
   /api/links:
     get:
@@ -222,22 +202,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  checks:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        id: { type: string }
-                        level: { type: string, enum: [ok, warn, error] }
-                        title: { type: string }
-                        detail: { type: string }
-                  inbound: { type: array, items: { type: object } }
-                  disks: { type: array, items: { type: object } }
-                  nodelists: { type: array, items: { type: object } }
-                  last_24h: { type: object, properties: { total: { type: integer }, failed: { type: integer } } }
-                  partials: { type: integer }
+                $ref: '#/components/schemas/HealthReport'
 
   /api/partials:
     get:
@@ -250,13 +215,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  timeout_hours: { type: integer }
-                  partials:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/PartialFile'
+                $ref: '#/components/schemas/PartialsResponse'
     delete:
       summary: Delete a Partial Transfer
       operationId: deletePartial
@@ -279,9 +238,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  auth_required: { type: boolean }
+                $ref: '#/components/schemas/AuthInfo'
     post:
       summary: Sign In
       description: Exchanges a valid token for an HttpOnly, SameSite=Strict cookie (used by the dashboard).
@@ -291,9 +248,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                token: { type: string }
+              $ref: '#/components/schemas/LoginRequest'
       responses:
         '200': { description: Signed in. }
         '401': { description: Wrong token. }
@@ -337,10 +292,14 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+      description: >-
+        The api_token from config.yaml. Without a token the API listens on
+        127.0.0.1 and only answers requests addressed to localhost.
     cookieAuth:
       type: apiKey
       in: cookie
       name: momail_token
+      description: Set by POST /api/login; used by the dashboard.
 
   schemas:
     QueueEntry:
@@ -423,6 +382,98 @@ components:
         files_out: { type: integer }
         bytes_in: { type: integer, format: int64 }
         bytes_out: { type: integer, format: int64 }
+
+    SessionPage:
+      type: object
+      properties:
+        total: { type: integer, description: Matching sessions in all pages. }
+        offset: { type: integer }
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionInfo'
+
+    StatsResponse:
+      type: object
+      properties:
+        days:
+          type: array
+          items:
+            $ref: '#/components/schemas/DayStat'
+
+    HealthCheck:
+      type: object
+      properties:
+        id: { type: string }
+        level: { type: string, enum: [ok, warn, error] }
+        title: { type: string }
+        detail: { type: string }
+
+    InboundDir:
+      type: object
+      properties:
+        name: { type: string, enum: [secure, insecure] }
+        path: { type: string }
+        files: { type: integer }
+        bytes: { type: integer, format: int64 }
+        oldest: { type: string, format: date-time, description: Arrival of the oldest waiting file. }
+
+    DiskInfo:
+      type: object
+      properties:
+        dirs: { type: array, items: { type: string }, description: Configured directories on this file system. }
+        free: { type: integer, format: int64 }
+        total: { type: integer, format: int64 }
+
+    LoadedNodelist:
+      type: object
+      properties:
+        path: { type: string }
+        modified: { type: string, format: date-time }
+        nodes: { type: integer }
+
+    RecentResults:
+      type: object
+      properties:
+        total: { type: integer }
+        failed: { type: integer }
+
+    HealthReport:
+      type: object
+      properties:
+        checks:
+          type: array
+          items: { $ref: '#/components/schemas/HealthCheck' }
+        inbound:
+          type: array
+          items: { $ref: '#/components/schemas/InboundDir' }
+        disks:
+          type: array
+          items: { $ref: '#/components/schemas/DiskInfo' }
+        nodelists:
+          type: array
+          items: { $ref: '#/components/schemas/LoadedNodelist' }
+        last_24h: { $ref: '#/components/schemas/RecentResults' }
+        partials: { type: integer, description: Number of partial transfers. }
+
+    PartialsResponse:
+      type: object
+      properties:
+        timeout_hours: { type: integer, description: stale_partial_timeout; negative when cleanup is off. }
+        partials:
+          type: array
+          items: { $ref: '#/components/schemas/PartialFile' }
+
+    AuthInfo:
+      type: object
+      properties:
+        auth_required: { type: boolean }
+
+    LoginRequest:
+      type: object
+      properties:
+        token: { type: string }
+      required: [token]
 
     PartialFile:
       type: object

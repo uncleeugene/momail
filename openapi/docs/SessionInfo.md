@@ -12,6 +12,14 @@ Name | Type | Description | Notes
 **FilePos** | Pointer to **int64** |  | [optional] 
 **FileSize** | Pointer to **int64** |  | [optional] 
 **StartedAt** | Pointer to **time.Time** |  | [optional] 
+**EndTime** | Pointer to **time.Time** |  | [optional] 
+**Error** | Pointer to **string** | Why the session failed; empty when it did not. | [optional] 
+**Secure** | Pointer to **bool** | Authenticated by password. | [optional] 
+**FilesSent** | Pointer to **int32** |  | [optional] 
+**BytesSent** | Pointer to **int64** |  | [optional] 
+**FilesReceived** | Pointer to **int32** |  | [optional] 
+**BytesReceived** | Pointer to **int64** |  | [optional] 
+**Imported** | Pointer to **bool** | Taken over from the session log (no security or error details). | [optional] 
 
 ## Methods
 
@@ -231,6 +239,206 @@ SetStartedAt sets StartedAt field to given value.
 `func (o *SessionInfo) HasStartedAt() bool`
 
 HasStartedAt returns a boolean if a field has been set.
+
+### GetEndTime
+
+`func (o *SessionInfo) GetEndTime() time.Time`
+
+GetEndTime returns the EndTime field if non-nil, zero value otherwise.
+
+### GetEndTimeOk
+
+`func (o *SessionInfo) GetEndTimeOk() (*time.Time, bool)`
+
+GetEndTimeOk returns a tuple with the EndTime field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetEndTime
+
+`func (o *SessionInfo) SetEndTime(v time.Time)`
+
+SetEndTime sets EndTime field to given value.
+
+### HasEndTime
+
+`func (o *SessionInfo) HasEndTime() bool`
+
+HasEndTime returns a boolean if a field has been set.
+
+### GetError
+
+`func (o *SessionInfo) GetError() string`
+
+GetError returns the Error field if non-nil, zero value otherwise.
+
+### GetErrorOk
+
+`func (o *SessionInfo) GetErrorOk() (*string, bool)`
+
+GetErrorOk returns a tuple with the Error field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetError
+
+`func (o *SessionInfo) SetError(v string)`
+
+SetError sets Error field to given value.
+
+### HasError
+
+`func (o *SessionInfo) HasError() bool`
+
+HasError returns a boolean if a field has been set.
+
+### GetSecure
+
+`func (o *SessionInfo) GetSecure() bool`
+
+GetSecure returns the Secure field if non-nil, zero value otherwise.
+
+### GetSecureOk
+
+`func (o *SessionInfo) GetSecureOk() (*bool, bool)`
+
+GetSecureOk returns a tuple with the Secure field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetSecure
+
+`func (o *SessionInfo) SetSecure(v bool)`
+
+SetSecure sets Secure field to given value.
+
+### HasSecure
+
+`func (o *SessionInfo) HasSecure() bool`
+
+HasSecure returns a boolean if a field has been set.
+
+### GetFilesSent
+
+`func (o *SessionInfo) GetFilesSent() int32`
+
+GetFilesSent returns the FilesSent field if non-nil, zero value otherwise.
+
+### GetFilesSentOk
+
+`func (o *SessionInfo) GetFilesSentOk() (*int32, bool)`
+
+GetFilesSentOk returns a tuple with the FilesSent field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetFilesSent
+
+`func (o *SessionInfo) SetFilesSent(v int32)`
+
+SetFilesSent sets FilesSent field to given value.
+
+### HasFilesSent
+
+`func (o *SessionInfo) HasFilesSent() bool`
+
+HasFilesSent returns a boolean if a field has been set.
+
+### GetBytesSent
+
+`func (o *SessionInfo) GetBytesSent() int64`
+
+GetBytesSent returns the BytesSent field if non-nil, zero value otherwise.
+
+### GetBytesSentOk
+
+`func (o *SessionInfo) GetBytesSentOk() (*int64, bool)`
+
+GetBytesSentOk returns a tuple with the BytesSent field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetBytesSent
+
+`func (o *SessionInfo) SetBytesSent(v int64)`
+
+SetBytesSent sets BytesSent field to given value.
+
+### HasBytesSent
+
+`func (o *SessionInfo) HasBytesSent() bool`
+
+HasBytesSent returns a boolean if a field has been set.
+
+### GetFilesReceived
+
+`func (o *SessionInfo) GetFilesReceived() int32`
+
+GetFilesReceived returns the FilesReceived field if non-nil, zero value otherwise.
+
+### GetFilesReceivedOk
+
+`func (o *SessionInfo) GetFilesReceivedOk() (*int32, bool)`
+
+GetFilesReceivedOk returns a tuple with the FilesReceived field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetFilesReceived
+
+`func (o *SessionInfo) SetFilesReceived(v int32)`
+
+SetFilesReceived sets FilesReceived field to given value.
+
+### HasFilesReceived
+
+`func (o *SessionInfo) HasFilesReceived() bool`
+
+HasFilesReceived returns a boolean if a field has been set.
+
+### GetBytesReceived
+
+`func (o *SessionInfo) GetBytesReceived() int64`
+
+GetBytesReceived returns the BytesReceived field if non-nil, zero value otherwise.
+
+### GetBytesReceivedOk
+
+`func (o *SessionInfo) GetBytesReceivedOk() (*int64, bool)`
+
+GetBytesReceivedOk returns a tuple with the BytesReceived field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetBytesReceived
+
+`func (o *SessionInfo) SetBytesReceived(v int64)`
+
+SetBytesReceived sets BytesReceived field to given value.
+
+### HasBytesReceived
+
+`func (o *SessionInfo) HasBytesReceived() bool`
+
+HasBytesReceived returns a boolean if a field has been set.
+
+### GetImported
+
+`func (o *SessionInfo) GetImported() bool`
+
+GetImported returns the Imported field if non-nil, zero value otherwise.
+
+### GetImportedOk
+
+`func (o *SessionInfo) GetImportedOk() (*bool, bool)`
+
+GetImportedOk returns a tuple with the Imported field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetImported
+
+`func (o *SessionInfo) SetImported(v bool)`
+
+SetImported sets Imported field to given value.
+
+### HasImported
+
+`func (o *SessionInfo) HasImported() bool`
+
+HasImported returns a boolean if a field has been set.
 
 
 [[Back to Model list]](../README.md#documentation-for-models) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to README]](../README.md)

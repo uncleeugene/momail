@@ -7,7 +7,11 @@ Name | Type | Description | Notes
 **Address** | Pointer to **string** |  | [optional] 
 **Version** | Pointer to **string** |  | [optional] 
 **Uptime** | Pointer to **string** |  | [optional] 
+**StartedAt** | Pointer to **time.Time** |  | [optional] 
+**NextScanAt** | Pointer to **time.Time** |  | [optional] 
+**Nodes** | Pointer to [**map[string]NodeStat**](NodeStat.md) | Results per queued node, keyed by address. | [optional] 
 **Sessions** | Pointer to [**map[string]SessionInfo**](SessionInfo.md) |  | [optional] 
+**RecentSessions** | Pointer to [**[]SessionInfo**](SessionInfo.md) |  | [optional] 
 **NextScanIn** | Pointer to **int32** | Seconds until next scan | [optional] 
 **Muted** | Pointer to **bool** |  | [optional] 
 **OutboundQueue** | Pointer to [**[]QueueEntry**](QueueEntry.md) |  | [optional] 
@@ -106,6 +110,81 @@ SetUptime sets Uptime field to given value.
 
 HasUptime returns a boolean if a field has been set.
 
+### GetStartedAt
+
+`func (o *AppStatus) GetStartedAt() time.Time`
+
+GetStartedAt returns the StartedAt field if non-nil, zero value otherwise.
+
+### GetStartedAtOk
+
+`func (o *AppStatus) GetStartedAtOk() (*time.Time, bool)`
+
+GetStartedAtOk returns a tuple with the StartedAt field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetStartedAt
+
+`func (o *AppStatus) SetStartedAt(v time.Time)`
+
+SetStartedAt sets StartedAt field to given value.
+
+### HasStartedAt
+
+`func (o *AppStatus) HasStartedAt() bool`
+
+HasStartedAt returns a boolean if a field has been set.
+
+### GetNextScanAt
+
+`func (o *AppStatus) GetNextScanAt() time.Time`
+
+GetNextScanAt returns the NextScanAt field if non-nil, zero value otherwise.
+
+### GetNextScanAtOk
+
+`func (o *AppStatus) GetNextScanAtOk() (*time.Time, bool)`
+
+GetNextScanAtOk returns a tuple with the NextScanAt field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetNextScanAt
+
+`func (o *AppStatus) SetNextScanAt(v time.Time)`
+
+SetNextScanAt sets NextScanAt field to given value.
+
+### HasNextScanAt
+
+`func (o *AppStatus) HasNextScanAt() bool`
+
+HasNextScanAt returns a boolean if a field has been set.
+
+### GetNodes
+
+`func (o *AppStatus) GetNodes() map[string]NodeStat`
+
+GetNodes returns the Nodes field if non-nil, zero value otherwise.
+
+### GetNodesOk
+
+`func (o *AppStatus) GetNodesOk() (*map[string]NodeStat, bool)`
+
+GetNodesOk returns a tuple with the Nodes field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetNodes
+
+`func (o *AppStatus) SetNodes(v map[string]NodeStat)`
+
+SetNodes sets Nodes field to given value.
+
+### HasNodes
+
+`func (o *AppStatus) HasNodes() bool`
+
+HasNodes returns a boolean if a field has been set.
+
 ### GetSessions
 
 `func (o *AppStatus) GetSessions() map[string]SessionInfo`
@@ -130,6 +209,31 @@ SetSessions sets Sessions field to given value.
 `func (o *AppStatus) HasSessions() bool`
 
 HasSessions returns a boolean if a field has been set.
+
+### GetRecentSessions
+
+`func (o *AppStatus) GetRecentSessions() []SessionInfo`
+
+GetRecentSessions returns the RecentSessions field if non-nil, zero value otherwise.
+
+### GetRecentSessionsOk
+
+`func (o *AppStatus) GetRecentSessionsOk() (*[]SessionInfo, bool)`
+
+GetRecentSessionsOk returns a tuple with the RecentSessions field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetRecentSessions
+
+`func (o *AppStatus) SetRecentSessions(v []SessionInfo)`
+
+SetRecentSessions sets RecentSessions field to given value.
+
+### HasRecentSessions
+
+`func (o *AppStatus) HasRecentSessions() bool`
+
+HasRecentSessions returns a boolean if a field has been set.
 
 ### GetNextScanIn
 
