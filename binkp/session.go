@@ -97,12 +97,23 @@ type Session struct {
 	weSentEOB   bool
 	theySentEOB bool
 
+	// xferMu guards requestedFiles, sentFileMap and pendingAcks, which are
+	// shared between the sender goroutine and the reader goroutine.
+	xferMu sync.Mutex
+
 	// requestedFiles holds paths to files requested by the remote system
 	requestedFiles []RequestedFile
 
 	// sentFileMap tracks files sent during this session to handle resumes (M_GET)
 	// and confirmed deletions (M_GOT). Maps sent-as filename to info.
 	sentFileMap map[string]SentFileInfo
+
+	// pendingAcks holds the sent-as names of files the remote has not yet
+	// confirmed with M_GOT or M_SKIP. M_EOB may only be sent once it is empty.
+	pendingAcks map[string]bool
+
+	// xferSignal wakes the sender when pendingAcks or requestedFiles change.
+	xferSignal chan struct{}
 
 	// Statistics
 	startTime     time.Time
@@ -134,8 +145,22 @@ func NewSession(conn net.Conn, cfg *config.Config, remoteLink *config.Link) *Ses
 		startTime:   time.Now(),
 		shutdown:    make(chan struct{}),
 		sentFileMap: make(map[string]SentFileInfo),
+		pendingAcks: make(map[string]bool),
+		xferSignal:  make(chan struct{}, 1),
 	}
 }
+
+// notifySender wakes the sender goroutine if it is waiting for confirmations.
+func (s *Session) notifySender() {
+	select {
+	case s.xferSignal <- struct{}{}:
+	default:
+	}
+}
+
+// errReaderStopped tells the sender that the reader side of the session has
+// ended, so there is nobody left to deliver confirmations.
+var errReaderStopped = errors.New("session reader stopped")
 
 func (s *Session) performHandshake() error {
 	log.Println(logutil.Debug("Starting handshake..."))
@@ -181,8 +206,9 @@ func (s *Session) performHandshake() error {
 			}
 			if challenge != "" {
 				s.remoteChallenge = challenge
-				// If we are outgoing and haven't sent PWD, send CRAM response now
-				if s.remoteLink != nil && !s.pwdSent {
+				// If we are outgoing and haven't sent PWD, send CRAM response now.
+				// A password-less link sends "-" once M_ADR arrives instead.
+				if s.isOutgoing && !s.pwdSent && s.remoteLink.Password != "" {
 					log.Println(logutil.Debug("Remote supports CRAM-MD5, sending challenge response..."))
 					s.sendCramResponse(s.remoteLink.Password)
 				}
@@ -201,37 +227,22 @@ func (s *Session) performHandshake() error {
 			remoteSentADR = true
 			s.updateMonitor("Handshake", "", 0, 0)
 
-			// Now that we have their address, we can determine auth state.
-			if s.isOutgoing {
-				if s.remoteLink != nil && !s.pwdSent {
-					if s.remoteChallenge == "" && s.remoteLink.Password != "" {
-						// Fallback to plain password if CRAM is not offered by remote
-						s.writeCommand(M_PWD, s.remoteLink.Password)
-						s.pwdSent = true
-					} else if s.remoteLink.Password == "" {
-						// Outgoing to a link with no password. Auth is complete.
-						log.Println(logutil.Info("Outgoing session to password-less link, auth complete."))
-						s.activeLink = s.remoteLink
-						authDone = true
-					}
-				}
-			} else { // This is an incoming session
-				link := s.findLink()
-				if link == nil {
-					log.Println(logutil.Warn("No link found for remote address. Session is unauthenticated."))
-					authDone = true
-				} else if link.Password == "" {
-					log.Println(logutil.Info("Link found with no password required. Session is authenticated."))
-					s.activeLink = link
-					authDone = true
-				} else if s.remoteChallenge != "" && !s.pwdSent {
-					// Link requires a password, and remote sent a challenge. Respond for mutual auth.
-					if link.Password != "" {
-						s.sendCramResponse(link.Password)
-					}
+			// FTS-1026: the originating side must always send M_PWD ("-" when
+			// there is no password) and wait for M_OK; the answering side must
+			// wait for M_PWD and answer it with M_OK or M_ERR. Neither side may
+			// start the file phase (M_FILE/M_EOB) before that exchange is done.
+			// Strict mailers abort with "Unrec: M_EOB" otherwise.
+			if s.isOutgoing && !s.pwdSent {
+				if err := s.sendPassword(); err != nil {
+					return fmt.Errorf("handshake failed: %w", err)
 				}
 			}
+			// The answering side decides on authentication in the M_PWD case.
 		case M_PWD:
+			if s.isOutgoing {
+				log.Println(logutil.Warn("Ignoring M_PWD from the answering side"))
+				continue
+			}
 			log.Println(logutil.Remote("[Remote] Presented password"))
 			link := s.findLink()
 			if link == nil {
@@ -288,7 +299,7 @@ func (s *Session) performHandshake() error {
 			}
 		case M_OK:
 			log.Println(logutil.Muted("[Remote] OK: %s", data))
-			if s.remoteLink != nil && s.pwdSent && s.activeLink == nil {
+			if s.isOutgoing && s.pwdSent && !authDone {
 				s.activeLink = s.remoteLink
 				log.Println(logutil.Success("Remote accepted session parameters, session is authenticated."))
 				authDone = true
@@ -364,7 +375,10 @@ func (s *Session) fileSender() {
 	defer s.wg.Done()
 
 	s.updateMonitor("Sending", "", 0, 0)
-	if err := s.sendFiles(); err != nil {
+	if err := s.sendFiles(); errors.Is(err, errReaderStopped) {
+		// The reader has already ended the session; nothing left to do.
+		return
+	} else if err != nil {
 		// A sending error should terminate the session.
 		log.Println(logutil.Error("Error during send: %v. Closing session.", err))
 		s.conn.Close() // Force the reader to exit
@@ -508,10 +522,30 @@ func (s *Session) handleCommand(payload []byte) error {
 		return s.handleGet(data)
 	case M_GOT:
 		return s.handleGot(data)
+	case M_SKIP:
+		return s.handleSkip(data)
 	default:
 		log.Println(logutil.Warn("[Remote] Unexpected CMD %d: %s", cmd, data))
 	}
 	return nil
+}
+
+// sendPassword sends the originating side's M_PWD: a CRAM-MD5 response when the
+// remote offered a challenge, the plain password otherwise, and "-" for a link
+// without a password.
+func (s *Session) sendPassword() error {
+	password := s.remoteLink.Password
+	if password == "" {
+		log.Println(logutil.Debug("Password-less link, sending M_PWD \"-\"."))
+		s.pwdSent = true
+		return s.writeCommand(M_PWD, "-")
+	}
+	if s.remoteChallenge != "" {
+		return s.sendCramResponse(password)
+	}
+	// Fallback to plain password if CRAM is not offered by remote
+	s.pwdSent = true
+	return s.writeCommand(M_PWD, password)
 }
 
 func (s *Session) sendCramResponse(password string) error {
@@ -545,7 +579,13 @@ func (s *Session) handleGot(args string) error {
 	}
 	filename := parts[0]
 
-	if info, ok := s.sentFileMap[filename]; ok {
+	s.xferMu.Lock()
+	info, ok := s.sentFileMap[filename]
+	delete(s.pendingAcks, filename)
+	s.xferMu.Unlock()
+	s.notifySender()
+
+	if ok {
 		log.Println(logutil.Success("Remote confirmed receipt of %s.", filename))
 		if info.DeleteAfter {
 			log.Println(logutil.Debug("Deleting original file: %s", info.OriginalPath))
@@ -578,13 +618,21 @@ func (s *Session) handleGet(args string) error {
 	}
 
 	// First, check if this is a request to resume a file we just sent.
-	if info, ok := s.sentFileMap[name]; ok {
+	s.xferMu.Lock()
+	info, ok := s.sentFileMap[name]
+	s.xferMu.Unlock()
+	if ok {
 		if _, err := os.Stat(info.OriginalPath); err == nil {
 			log.Println(logutil.Info("Queuing requested resume for %s (original: %s, offset: %d)", name, filepath.Base(info.OriginalPath), offset))
-			s.requestedFiles = append(s.requestedFiles, RequestedFile{Path: info.OriginalPath, SendAs: name, Offset: offset, DeleteAfter: info.DeleteAfter})
+			s.queueRequest(RequestedFile{Path: info.OriginalPath, SendAs: name, Offset: offset, DeleteAfter: info.DeleteAfter})
 			return nil
 		}
 		log.Println(logutil.Warn("Remote requested resume for %s, but original file %s is gone.", name, info.OriginalPath))
+		// We cannot resend it, so stop waiting for its confirmation.
+		s.xferMu.Lock()
+		delete(s.pendingAcks, name)
+		s.xferMu.Unlock()
+		s.notifySender()
 	}
 
 	// If it wasn't a resume request, now we check the filebox.
@@ -609,7 +657,38 @@ func (s *Session) handleGet(args string) error {
 	}
 
 	log.Println(logutil.Info("Queuing requested file: %s (offset: %d)", name, offset))
-	s.requestedFiles = append(s.requestedFiles, RequestedFile{Path: absPath, Offset: offset})
+	s.queueRequest(RequestedFile{Path: absPath, Offset: offset})
+	return nil
+}
+
+// queueRequest adds a file for the sender to send and wakes it up.
+func (s *Session) queueRequest(req RequestedFile) {
+	s.xferMu.Lock()
+	s.requestedFiles = append(s.requestedFiles, req)
+	s.xferMu.Unlock()
+	s.notifySender()
+}
+
+// handleSkip processes M_SKIP: the remote will not accept the file in this
+// session. The file is not deleted.
+func (s *Session) handleSkip(args string) error {
+	parts := strings.Fields(args)
+	if len(parts) == 0 {
+		return nil
+	}
+	filename := parts[0]
+
+	s.xferMu.Lock()
+	_, ok := s.sentFileMap[filename]
+	delete(s.pendingAcks, filename)
+	s.xferMu.Unlock()
+	s.notifySender()
+
+	if ok {
+		log.Println(logutil.Warn("Remote skipped %s; the file was not deleted.", filename))
+	} else {
+		log.Println(logutil.Warn("Received M_SKIP for unknown file: %s", filename))
+	}
 	return nil
 }
 
@@ -651,7 +730,7 @@ func (s *Session) handleFile(args string) error {
 	}
 
 	name := parts[0]
-	size, _ := strconv.ParseInt(parts[1], 10, 64)
+	size, sizeErr := strconv.ParseInt(parts[1], 10, 64)
 	timestamp := "0"
 	if len(parts) > 2 {
 		timestamp = parts[2]
@@ -710,6 +789,13 @@ func (s *Session) handleFile(args string) error {
 
 	s.updateMonitor("Receiving", baseName, 0, size)
 	log.Println(logutil.Warn("Receiving %s (%d bytes)...", baseName, size))
+
+	// A file with nothing left to transfer (an empty file, or a resume at its
+	// full size) gets no data frames, so confirm it now. The remote waits for
+	// our M_GOT before it sends M_EOB.
+	if sizeErr == nil && s.recvBytes >= size {
+		return s.finishCurrentFile()
+	}
 	return nil
 }
 
@@ -795,19 +881,21 @@ func (s *Session) finishCurrentFile() error {
 
 	if err := os.Rename(src, dst); err != nil {
 		log.Println(logutil.Error("Error moving file to inbound: %v", err))
-	} else {
-		log.Println(logutil.Success("Received %s successfully.", s.recvName))
-
-		s.filesReceived++
-		s.bytesReceived += s.recvBytes
-
-		s.executeTriggers(dst)
-
-		// Send M_GOT to confirm receipt
-		// M_GOT args: filename size timestamp
-		return s.writeCommand(M_GOT, fmt.Sprintf("%s %d %s", s.recvName, s.recvBytes, s.recvTimestamp))
+		// The remote waits for a reply to every file before M_EOB; M_SKIP
+		// tells it to keep the file and offer it again later.
+		return s.writeCommand(M_SKIP, fmt.Sprintf("%s %d %s", s.recvName, s.recvBytes, s.recvTimestamp))
 	}
-	return nil
+
+	log.Println(logutil.Success("Received %s successfully.", s.recvName))
+
+	s.filesReceived++
+	s.bytesReceived += s.recvBytes
+
+	s.executeTriggers(dst)
+
+	// Send M_GOT to confirm receipt
+	// M_GOT args: filename size timestamp
+	return s.writeCommand(M_GOT, fmt.Sprintf("%s %d %s", s.recvName, s.recvBytes, s.recvTimestamp))
 }
 
 func (s *Session) executeTriggers(path string) {
@@ -861,17 +949,8 @@ func (s *Session) sendFiles() error {
 
 	if s.config.RefuseInsecureSending && s.activeLink == nil && s.remoteLink == nil {
 		log.Println(logutil.Warn("Session is insecure (unauthenticated). Skipping outbound files."))
-		if err := s.writeCommand(M_EOB, ""); err != nil {
-			return err
-		}
-		return fmt.Errorf("insecure session, outbound skipped")
-	}
-
-	// 1. Send requested files (FREQ)
-	for _, req := range s.requestedFiles {
-		if err := s.sendFile(req.Path, req.SendAs, req.Offset, req.DeleteAfter); err != nil {
-			return err
-		}
+		// Nothing to send, but keep the session up so we can still receive.
+		return s.writeCommand(M_EOB, "")
 	}
 
 	// Iterate over all addresses the remote node claims to have
@@ -894,12 +973,61 @@ func (s *Session) sendFiles() error {
 		}
 	}
 
-	// We are done sending.
-	log.Println(logutil.Info("Finished sending outbound queue."))
-	if err := s.writeCommand(M_EOB, ""); err != nil {
+	// Send what the remote asked for (M_GET) and wait until it has confirmed
+	// every file with M_GOT or M_SKIP. Only then may we send M_EOB (FTS-1026).
+	if err := s.serveRequestsAndWaitForAcks(); err != nil {
 		return err
 	}
-	return nil
+
+	log.Println(logutil.Info("Finished sending outbound queue."))
+	return s.writeCommand(M_EOB, "")
+}
+
+// serveRequestsAndWaitForAcks sends files queued by M_GET and returns when the
+// request queue is empty and no sent file is waiting for M_GOT or M_SKIP.
+func (s *Session) serveRequestsAndWaitForAcks() error {
+	waitLogged := false
+	for {
+		s.xferMu.Lock()
+		var req *RequestedFile
+		if len(s.requestedFiles) > 0 {
+			r := s.requestedFiles[0]
+			s.requestedFiles = s.requestedFiles[1:]
+			req = &r
+		}
+		pending := len(s.pendingAcks)
+		s.xferMu.Unlock()
+
+		if req != nil {
+			if err := s.sendFile(req.Path, req.SendAs, req.Offset, req.DeleteAfter); err != nil {
+				if !os.IsNotExist(err) {
+					return err
+				}
+				log.Println(logutil.Warn("Requested file disappeared before sending: %s", req.Path))
+				name := req.SendAs
+				if name == "" {
+					name = filepath.Base(req.Path)
+				}
+				s.xferMu.Lock()
+				delete(s.pendingAcks, name)
+				s.xferMu.Unlock()
+			}
+			continue
+		}
+		if pending == 0 {
+			return nil
+		}
+
+		if !waitLogged {
+			log.Println(logutil.Debug("Waiting for remote to confirm %d file(s)...", pending))
+			waitLogged = true
+		}
+		select {
+		case <-s.xferSignal:
+		case <-s.shutdown:
+			return errReaderStopped
+		}
+	}
 }
 
 // FlowFileInfo holds information about a found flow file.
@@ -1037,7 +1165,15 @@ func (s *Session) processFlowFile(flowPath string) error {
 }
 
 func (s *Session) sendFile(path string, sendAs string, offset int64, deleteAfter bool) error {
-	info, err := os.Stat(path)
+	// Open before announcing the file, so a file we cannot read is never
+	// offered with M_FILE and never left waiting for a confirmation.
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
 	if err != nil {
 		return err
 	}
@@ -1047,11 +1183,15 @@ func (s *Session) sendFile(path string, sendAs string, offset int64, deleteAfter
 		name = filepath.Base(path)
 	}
 
-	// Add to the map for potential M_GET and M_GOT handling
+	// Add to the map for potential M_GET and M_GOT handling, and wait for the
+	// remote to confirm it before M_EOB.
+	s.xferMu.Lock()
 	s.sentFileMap[name] = SentFileInfo{
 		OriginalPath: path,
 		DeleteAfter:  deleteAfter,
 	}
+	s.pendingAcks[name] = true
+	s.xferMu.Unlock()
 
 	if offset > 0 {
 		log.Println(logutil.Warn("Resuming send for %s (%d bytes) at offset %d...", name, info.Size(), offset))
@@ -1065,12 +1205,6 @@ func (s *Session) sendFile(path string, sendAs string, offset int64, deleteAfter
 	if err := s.writeCommand(M_FILE, fileArgs); err != nil {
 		return err
 	}
-
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 
 	if offset > 0 {
 		if _, err := f.Seek(offset, io.SeekStart); err != nil {

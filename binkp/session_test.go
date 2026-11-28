@@ -1,0 +1,304 @@
+package binkp
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"uncleeugene.kz/momail/config"
+	"uncleeugene.kz/momail/ftn"
+)
+
+// peer is a minimal, strict binkp peer used to check what momail sends and
+// in which order.
+type peer struct {
+	t    *testing.T
+	conn net.Conn
+}
+
+func (p *peer) send(cmd byte, data string) {
+	p.t.Helper()
+	buf := make([]byte, 3+len(data))
+	binary.BigEndian.PutUint16(buf, uint16(1+len(data))|0x8000)
+	buf[2] = cmd
+	copy(buf[3:], data)
+	if _, err := p.conn.Write(buf); err != nil {
+		p.t.Fatalf("peer write: %v", err)
+	}
+}
+
+func (p *peer) sendData(data []byte) {
+	p.t.Helper()
+	buf := make([]byte, 2+len(data))
+	binary.BigEndian.PutUint16(buf, uint16(len(data)))
+	copy(buf[2:], data)
+	if _, err := p.conn.Write(buf); err != nil {
+		p.t.Fatalf("peer write: %v", err)
+	}
+}
+
+// read returns the next frame; cmd is -1 for a data frame.
+func (p *peer) read() (cmd int, data []byte) {
+	p.t.Helper()
+	p.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	hdr := make([]byte, 2)
+	if _, err := io.ReadFull(p.conn, hdr); err != nil {
+		p.t.Fatalf("peer read: %v", err)
+	}
+	v := binary.BigEndian.Uint16(hdr)
+	payload := make([]byte, v&0x7FFF)
+	if _, err := io.ReadFull(p.conn, payload); err != nil {
+		p.t.Fatalf("peer read: %v", err)
+	}
+	if v&0x8000 == 0 {
+		return -1, payload
+	}
+	return int(payload[0]), payload[1:]
+}
+
+// readCmd skips M_NUL frames and returns the next command or data frame.
+func (p *peer) readCmd() (int, string) {
+	p.t.Helper()
+	for {
+		cmd, data := p.read()
+		if cmd != M_NUL {
+			return cmd, string(data)
+		}
+	}
+}
+
+// expectClosed checks that momail sends nothing more and closes the connection.
+func (p *peer) expectClosed() {
+	p.t.Helper()
+	p.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, err := p.conn.Read(make([]byte, 1)); err == nil || n > 0 {
+		p.t.Fatalf("expected connection close, got more data")
+	}
+}
+
+func mustAddr(t *testing.T, s string) *ftn.FidoAddress {
+	t.Helper()
+	a, err := ftn.ParseFidoAddress(s, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func testConfig(t *testing.T, links ...config.Link) *config.Config {
+	dir := t.TempDir()
+	for i := range links {
+		links[i].ParsedAddress = mustAddr(t, links[i].Address)
+	}
+	return &config.Config{
+		Address:         "2:5020/1",
+		ParsedAddress:   mustAddr(t, "2:5020/1"),
+		DefaultZone:     2,
+		NodelistFlags:   "CM,IBN",
+		Version:         "test",
+		Outbound:        filepath.Join(dir, "out"),
+		TempInbound:     filepath.Join(dir, "tmp"),
+		InsecureInbound: filepath.Join(dir, "in"),
+		SecureInbound:   filepath.Join(dir, "secure"),
+		Links:           links,
+	}
+}
+
+// startSession runs a momail session on one end of a loopback TCP connection
+// and returns the strict peer on the other end and the session's result.
+func startSession(t *testing.T, cfg *config.Config, remoteLink *config.Link) (*peer, <-chan error) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	client, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close(); server.Close() })
+
+	done := make(chan error, 1)
+	go func() { done <- NewSession(server, cfg, remoteLink).Run() }()
+	return &peer{t: t, conn: client}, done
+}
+
+func waitSession(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil && err != errSessionFinished {
+			t.Fatalf("session ended with error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not finish")
+	}
+}
+
+// Calling a password-less link: momail must send M_PWD "-" and must not send
+// M_FILE or M_EOB before the answering side's M_OK.
+func TestOutgoingPasswordlessSendsPwdAndWaitsForOK(t *testing.T) {
+	link := config.Link{Address: "2:5020/2"}
+	cfg := testConfig(t, link)
+	p, done := startSession(t, cfg, &cfg.Links[0])
+
+	p.send(M_NUL, "OPT CRAM-MD5-0123456789abcdef0123456789abcdef")
+	p.send(M_ADR, "2:5020/2@fidonet")
+
+	if cmd, _ := p.readCmd(); cmd != M_ADR {
+		t.Fatalf("expected M_ADR, got %d", cmd)
+	}
+	if cmd, data := p.readCmd(); cmd != M_PWD || data != "-" {
+		t.Fatalf("expected M_PWD \"-\", got cmd %d %q", cmd, data)
+	}
+
+	// Nothing may follow until we answer with M_OK.
+	p.conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if n, _ := p.conn.Read(make([]byte, 1)); n > 0 {
+		t.Fatal("momail sent a frame before receiving M_OK")
+	}
+
+	p.send(M_OK, "non-secure")
+	if cmd, _ := p.readCmd(); cmd != M_EOB {
+		t.Fatalf("expected M_EOB, got %d", cmd)
+	}
+	p.send(M_EOB, "")
+	waitSession(t, done)
+}
+
+// An unknown node calls in: momail must wait for its M_PWD and answer with
+// M_OK before starting the file phase, and must never send M_PWD itself.
+func TestIncomingUnknownNodeWaitsForPwd(t *testing.T) {
+	cfg := testConfig(t)
+	p, done := startSession(t, cfg, nil)
+
+	p.send(M_NUL, "SYS strict peer")
+	p.send(M_ADR, "2:5020/99@fidonet")
+
+	if cmd, _ := p.readCmd(); cmd != M_ADR {
+		t.Fatalf("expected M_ADR, got %d", cmd)
+	}
+	p.conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if n, _ := p.conn.Read(make([]byte, 1)); n > 0 {
+		t.Fatal("momail sent a frame before receiving M_PWD")
+	}
+
+	p.send(M_PWD, "-")
+	if cmd, _ := p.readCmd(); cmd != M_OK {
+		t.Fatalf("expected M_OK, got %d", cmd)
+	}
+	if cmd, _ := p.readCmd(); cmd != M_EOB {
+		t.Fatalf("expected M_EOB, got %d", cmd)
+	}
+	p.send(M_EOB, "")
+	waitSession(t, done)
+}
+
+// momail must not send M_EOB until the remote has confirmed every file it
+// was sent, and must delete netmail only after M_GOT.
+func TestEOBWaitsForGot(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+
+	outDir := filepath.Join(cfg.Outbound, "outbound")
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	netmail := filepath.Join(outDir, fmt.Sprintf("%04x%04x.out", 5020, 2))
+	if err := os.WriteFile(netmail, []byte("packet"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	p.send(M_ADR, "2:5020/2@fidonet")
+	if cmd, _ := p.readCmd(); cmd != M_ADR {
+		t.Fatalf("expected M_ADR, got %d", cmd)
+	}
+	if cmd, data := p.readCmd(); cmd != M_PWD || data != "secret" {
+		t.Fatalf("expected plain M_PWD, got cmd %d %q", cmd, data)
+	}
+	p.send(M_OK, "secure")
+
+	cmd, args := p.readCmd()
+	if cmd != M_FILE {
+		t.Fatalf("expected M_FILE, got %d", cmd)
+	}
+	var name string
+	var size int
+	fmt.Sscanf(args, "%s %d", &name, &size)
+	if c, data := p.read(); c != -1 || len(data) != size {
+		t.Fatalf("expected %d-byte data frame, got cmd %d len %d", size, c, len(data))
+	}
+
+	// Hold back M_GOT: momail must not send M_EOB in the meantime.
+	p.conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if n, _ := p.conn.Read(make([]byte, 1)); n > 0 {
+		t.Fatal("momail sent M_EOB before the file was confirmed")
+	}
+	if _, err := os.Stat(netmail); err != nil {
+		t.Fatal("netmail deleted before M_GOT")
+	}
+
+	p.send(M_GOT, fmt.Sprintf("%s %d 0", name, size))
+	if cmd, _ := p.readCmd(); cmd != M_EOB {
+		t.Fatalf("expected M_EOB after M_GOT, got %d", cmd)
+	}
+
+	// Our turn to send: an empty file must be confirmed without data frames.
+	p.send(M_FILE, "empty.txt 0 0 0")
+	if cmd, data := p.readCmd(); cmd != M_GOT {
+		t.Fatalf("expected M_GOT for empty file, got cmd %d %q", cmd, data)
+	}
+	p.send(M_EOB, "")
+	p.expectClosed()
+	waitSession(t, done)
+
+	if _, err := os.Stat(netmail); !os.IsNotExist(err) {
+		t.Fatal("netmail not deleted after M_GOT")
+	}
+	if _, err := os.Stat(filepath.Join(cfg.SecureInbound, "empty.txt")); err != nil {
+		t.Fatalf("empty file not in secure inbound: %v", err)
+	}
+}
+
+// M_SKIP also counts as a confirmation; the skipped file must not be deleted.
+func TestEOBAfterSkipKeepsFile(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+
+	outDir := filepath.Join(cfg.Outbound, "outbound")
+	os.MkdirAll(outDir, 0755)
+	netmail := filepath.Join(outDir, fmt.Sprintf("%04x%04x.out", 5020, 2))
+	os.WriteFile(netmail, []byte("packet"), 0644)
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	p.send(M_ADR, "2:5020/2@fidonet")
+	p.readCmd() // M_ADR
+	p.readCmd() // M_PWD
+	p.send(M_OK, "secure")
+
+	_, args := p.readCmd()
+	var name string
+	fmt.Sscanf(args, "%s", &name)
+	p.read() // data
+	p.send(M_SKIP, name+" 6 0")
+	if cmd, _ := p.readCmd(); cmd != M_EOB {
+		t.Fatalf("expected M_EOB after M_SKIP, got %d", cmd)
+	}
+	p.send(M_EOB, "")
+	waitSession(t, done)
+
+	if _, err := os.Stat(netmail); err != nil {
+		t.Fatal("skipped netmail was deleted")
+	}
+}
