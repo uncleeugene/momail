@@ -5,8 +5,9 @@
 Name | Type | Description | Notes
 ------------ | ------------- | ------------- | -------------
 **Action** | **string** | The control action to perform. | 
-**Address** | Pointer to **string** | The FidoNet address for &#39;queue_poll&#39; action. | [optional] 
+**Address** | Pointer to **string** | The FidoNet address for the &#39;queue_poll&#39; and &#39;call_now&#39; actions. | [optional] 
 **Flavor** | Pointer to **string** | The flavor of poll file to create. Can be &#39;crash&#39;, &#39;direct&#39;, &#39;hold&#39;, or &#39;normal&#39;. | [optional] [default to "normal"]
+**Suspended** | Pointer to **bool** | For &#39;queue_poll&#39;, suspend the node at once. | [optional] 
 **Command** | Pointer to **string** | The exact command string for &#39;run_task&#39; action, as defined in config. | [optional] 
 
 ## Methods
@@ -97,6 +98,31 @@ SetFlavor sets Flavor field to given value.
 `func (o *ControlRequest) HasFlavor() bool`
 
 HasFlavor returns a boolean if a field has been set.
+
+### GetSuspended
+
+`func (o *ControlRequest) GetSuspended() bool`
+
+GetSuspended returns the Suspended field if non-nil, zero value otherwise.
+
+### GetSuspendedOk
+
+`func (o *ControlRequest) GetSuspendedOk() (*bool, bool)`
+
+GetSuspendedOk returns a tuple with the Suspended field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetSuspended
+
+`func (o *ControlRequest) SetSuspended(v bool)`
+
+SetSuspended sets Suspended field to given value.
+
+### HasSuspended
+
+`func (o *ControlRequest) HasSuspended() bool`
+
+HasSuspended returns a boolean if a field has been set.
 
 ### GetCommand
 

@@ -1,13 +1,18 @@
 openapi: 3.0.0
 info:
-  description: API for monitoring and controlling the MoMail FTN mailer.
+  description: "API for monitoring and controlling the MoMail FTN mailer. Requests\
+    \ that change state must be application/json; browser requests must come from\
+    \ the API's own origin. Live updates are WebSockets on the same origin: /api/events\
+    \ pushes {\"type\": \"status\", \"data\": AppStatus} on every change, /api/logstream\
+    \ sends log lines as text."
   title: MoMail API
-  version: 0.1.0
+  version: 0.3.0
 servers:
 - description: Local development server
   url: http://localhost:8080
 security:
 - bearerAuth: []
+- cookieAuth: []
 paths:
   /api/status:
     get:
@@ -69,7 +74,11 @@ paths:
       summary: Get Outbound Queue
   /api/queue/{address}:
     delete:
-      description: Deletes the poll (flow files) for the specified node.
+      description: |
+        Deletes the poll (flow files) for the specified node. With
+        `delete_files=true` it also deletes the node's netmail packets and the
+        flow entries marked to be deleted (^, -) or truncated (#) after
+        sending. Plain flow entries are never deleted.
       operationId: deletePoll
       parameters:
       - description: FidoNet address (e.g. 2:5083/85.1)
@@ -80,6 +89,13 @@ paths:
         schema:
           type: string
         style: simple
+      - explode: true
+        in: query
+        name: delete_files
+        required: false
+        schema:
+          type: boolean
+        style: form
       responses:
         "200":
           content:
@@ -119,6 +135,192 @@ paths:
                 $ref: "#/components/schemas/ControlResponse"
           description: Node updated successfully.
       summary: Update Node Status
+  /api/queue/{address}/files:
+    get:
+      description: "Lists everything queued for a node, in sending order."
+      operationId: getQueuedFiles
+      parameters:
+      - explode: false
+        in: path
+        name: address
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/QueuedFile"
+                type: array
+          description: Queued files.
+      summary: List Queued Files
+  /api/sessions:
+    get:
+      description: "Finished sessions and failed calls, newest first (the most recent\
+        \ 1000)."
+      operationId: getSessions
+      parameters:
+      - explode: true
+        in: query
+        name: offset
+        required: false
+        schema:
+          default: 0
+          type: integer
+        style: form
+      - explode: true
+        in: query
+        name: limit
+        required: false
+        schema:
+          default: 50
+          maximum: 500
+          type: integer
+        style: form
+      - description: Only this node
+        explode: true
+        in: query
+        name: remote
+        required: false
+        schema:
+          type: string
+        style: form
+      - description: Only failed sessions
+        explode: true
+        in: query
+        name: failed
+        required: false
+        schema:
+          type: boolean
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionPage"
+          description: A page of sessions.
+      summary: Session History
+  /api/stats:
+    get:
+      operationId: getStats
+      parameters:
+      - explode: true
+        in: query
+        name: days
+        required: false
+        schema:
+          default: 30
+          maximum: 90
+          type: integer
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatsResponse"
+          description: "One entry per day, oldest first."
+      summary: Traffic per Day
+  /api/links:
+    get:
+      description: The links from config.yaml with their recent results and queue
+        state.
+      operationId: getLinks
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/LinkInfo"
+                type: array
+          description: Links.
+      summary: Configured Links
+  /api/health:
+    get:
+      description: "Inbound backlog, disk space, nodelist age and the failure rate\
+        \ of the last 24 hours."
+      operationId: getHealth
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthReport"
+          description: Health summary.
+      summary: Health Checks
+  /api/partials:
+    delete:
+      operationId: deletePartial
+      parameters:
+      - explode: true
+        in: query
+        name: id
+        required: true
+        schema:
+          type: string
+        style: form
+      responses:
+        "200":
+          description: Deleted.
+        "400":
+          description: Invalid id.
+        "404":
+          description: Not found.
+        "409":
+          description: A session is receiving this file.
+      summary: Delete a Partial Transfer
+    get:
+      description: Incomplete files kept in temp_inbound for resume.
+      operationId: getPartials
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartialsResponse"
+          description: Partial files.
+      summary: Partial Transfers
+  /api/login:
+    get:
+      operationId: getAuth
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthInfo"
+          description: Whether api_token is set.
+      security: []
+      summary: Is a Token Required
+    post:
+      description: "Exchanges a valid token for an HttpOnly, SameSite=Strict cookie\
+        \ (used by the dashboard)."
+      operationId: login
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Signed in.
+        "401":
+          description: Wrong token.
+      security: []
+      summary: Sign In
+  /api/logout:
+    post:
+      operationId: logout
+      responses:
+        "200":
+          description: Cookie cleared.
+      security: []
+      summary: Sign Out
   /api/nodelist/{address}:
     get:
       description: Retrieves information for a specific node from the loaded nodelist.
@@ -151,12 +353,15 @@ components:
     QueueEntry:
       example:
         flavor: Crash
-        echomail_size: 2
+        echomail_size: 7
         address: 2:5083/85.1
-        files: 5
+        suspended_until: 2000-01-23T04:56:07.000+00:00
+        files: 2
         is_suspended: true
-        netmail_size: 5
+        netmail_size: 4
         is_busy: true
+        suspend_reason: "3 failed calls; last: failed to connect to ...: connection\
+          \ refused"
       properties:
         address:
           example: 2:5083/85.1
@@ -185,6 +390,471 @@ components:
           type: boolean
         is_busy:
           description: Whether the node is currently busy/locked.
+          type: boolean
+        suspended_until:
+          description: "When the suspension ends, if suspended."
+          format: date-time
+          type: string
+        suspend_reason:
+          example: "3 failed calls; last: failed to connect to ...: connection refused"
+          type: string
+      type: object
+    QueuedFile:
+      example:
+        flavor: Crash
+        path: path
+        size: 0
+        kind: netmail
+        name: name
+        missing: true
+        after: delete
+        source: source
+      properties:
+        name:
+          type: string
+        path:
+          type: string
+        size:
+          format: int64
+          type: integer
+        missing:
+          type: boolean
+        kind:
+          enum:
+          - netmail
+          - file
+          type: string
+        flavor:
+          enum:
+          - Crash
+          - Direct
+          - Hold
+          - Normal
+          type: string
+        after:
+          description: What happens to the file once the remote confirms it.
+          enum:
+          - delete
+          - truncate
+          - keep
+          type: string
+        source:
+          description: The bundle or flow file that lists it.
+          type: string
+      type: object
+    NodeStat:
+      example:
+        last_secure: true
+        sessions: 0
+        address: address
+        last_success: 2000-01-23T04:56:07.000+00:00
+        last_failure: 2000-01-23T04:56:07.000+00:00
+        failed_in_a_row: 6
+        last_error: last_error
+      properties:
+        address:
+          type: string
+        sessions:
+          type: integer
+        last_success:
+          format: date-time
+          type: string
+        last_failure:
+          format: date-time
+          type: string
+        last_error:
+          type: string
+        failed_in_a_row:
+          type: integer
+        last_secure:
+          type: boolean
+      type: object
+    LinkInfo:
+      example:
+        working_time: working_time
+        address: address
+        stats:
+          last_secure: true
+          sessions: 0
+          address: address
+          last_success: 2000-01-23T04:56:07.000+00:00
+          last_failure: 2000-01-23T04:56:07.000+00:00
+          failed_in_a_row: 6
+          last_error: last_error
+        host: host
+        active: true
+        queue:
+          flavor: Crash
+          echomail_size: 7
+          address: 2:5083/85.1
+          suspended_until: 2000-01-23T04:56:07.000+00:00
+          files: 2
+          is_suspended: true
+          netmail_size: 4
+          is_busy: true
+          suspend_reason: "3 failed calls; last: failed to connect to ...: connection\
+            \ refused"
+        has_password: true
+        lookup_method: lookup_method
+      properties:
+        address:
+          type: string
+        host:
+          type: string
+        has_password:
+          type: boolean
+        lookup_method:
+          type: string
+        working_time:
+          type: string
+        active:
+          type: boolean
+        stats:
+          $ref: "#/components/schemas/NodeStat"
+        queue:
+          $ref: "#/components/schemas/QueueEntry"
+      type: object
+    DayStat:
+      example:
+        date: 2026-11-28
+        sessions: 0
+        bytes_out: 2
+        bytes_in: 5
+        failed: 6
+        files_in: 1
+        files_out: 5
+      properties:
+        date:
+          example: 2026-11-28
+          type: string
+        sessions:
+          type: integer
+        failed:
+          type: integer
+        files_in:
+          type: integer
+        files_out:
+          type: integer
+        bytes_in:
+          format: int64
+          type: integer
+        bytes_out:
+          format: int64
+          type: integer
+      type: object
+    SessionPage:
+      example:
+        total: 0
+        sessions:
+        - current_file: file.pkt
+          end_time: 2000-01-23T04:56:07.000+00:00
+          bytes_received: 9
+          remote: 127.0.0.1:54321
+          error: "handshake failed: remote did not present called address 2:5020/2"
+          secure: true
+          bytes_sent: 2
+          file_size: 5
+          files_sent: 5
+          imported: true
+          started_at: 2000-01-23T04:56:07.000+00:00
+          id: 127.0.0.1:54321
+          state: Receiving
+          file_pos: 1
+          files_received: 7
+          direction: IN
+        - current_file: file.pkt
+          end_time: 2000-01-23T04:56:07.000+00:00
+          bytes_received: 9
+          remote: 127.0.0.1:54321
+          error: "handshake failed: remote did not present called address 2:5020/2"
+          secure: true
+          bytes_sent: 2
+          file_size: 5
+          files_sent: 5
+          imported: true
+          started_at: 2000-01-23T04:56:07.000+00:00
+          id: 127.0.0.1:54321
+          state: Receiving
+          file_pos: 1
+          files_received: 7
+          direction: IN
+        offset: 6
+      properties:
+        total:
+          description: Matching sessions in all pages.
+          type: integer
+        offset:
+          type: integer
+        sessions:
+          items:
+            $ref: "#/components/schemas/SessionInfo"
+          type: array
+      type: object
+    StatsResponse:
+      example:
+        days:
+        - date: 2026-11-28
+          sessions: 0
+          bytes_out: 2
+          bytes_in: 5
+          failed: 6
+          files_in: 1
+          files_out: 5
+        - date: 2026-11-28
+          sessions: 0
+          bytes_out: 2
+          bytes_in: 5
+          failed: 6
+          files_in: 1
+          files_out: 5
+      properties:
+        days:
+          items:
+            $ref: "#/components/schemas/DayStat"
+          type: array
+      type: object
+    HealthCheck:
+      example:
+        level: ok
+        id: id
+        detail: detail
+        title: title
+      properties:
+        id:
+          type: string
+        level:
+          enum:
+          - ok
+          - warn
+          - error
+          type: string
+        title:
+          type: string
+        detail:
+          type: string
+      type: object
+    InboundDir:
+      example:
+        path: path
+        oldest: 2000-01-23T04:56:07.000+00:00
+        bytes: 6
+        name: secure
+        files: 0
+      properties:
+        name:
+          enum:
+          - secure
+          - insecure
+          type: string
+        path:
+          type: string
+        files:
+          type: integer
+        bytes:
+          format: int64
+          type: integer
+        oldest:
+          description: Arrival of the oldest waiting file.
+          format: date-time
+          type: string
+      type: object
+    DiskInfo:
+      example:
+        total: 5
+        dirs:
+        - dirs
+        - dirs
+        free: 1
+      properties:
+        dirs:
+          description: Configured directories on this file system.
+          items:
+            type: string
+          type: array
+        free:
+          format: int64
+          type: integer
+        total:
+          format: int64
+          type: integer
+      type: object
+    LoadedNodelist:
+      example:
+        path: path
+        nodes: 5
+        modified: 2000-01-23T04:56:07.000+00:00
+      properties:
+        path:
+          type: string
+        modified:
+          format: date-time
+          type: string
+        nodes:
+          type: integer
+      type: object
+    RecentResults:
+      example:
+        total: 2
+        failed: 7
+      properties:
+        total:
+          type: integer
+        failed:
+          type: integer
+      type: object
+    HealthReport:
+      example:
+        checks:
+        - level: ok
+          id: id
+          detail: detail
+          title: title
+        - level: ok
+          id: id
+          detail: detail
+          title: title
+        disks:
+        - total: 5
+          dirs:
+          - dirs
+          - dirs
+          free: 1
+        - total: 5
+          dirs:
+          - dirs
+          - dirs
+          free: 1
+        inbound:
+        - path: path
+          oldest: 2000-01-23T04:56:07.000+00:00
+          bytes: 6
+          name: secure
+          files: 0
+        - path: path
+          oldest: 2000-01-23T04:56:07.000+00:00
+          bytes: 6
+          name: secure
+          files: 0
+        nodelists:
+        - path: path
+          nodes: 5
+          modified: 2000-01-23T04:56:07.000+00:00
+        - path: path
+          nodes: 5
+          modified: 2000-01-23T04:56:07.000+00:00
+        last_24h:
+          total: 2
+          failed: 7
+        partials: 9
+      properties:
+        checks:
+          items:
+            $ref: "#/components/schemas/HealthCheck"
+          type: array
+        inbound:
+          items:
+            $ref: "#/components/schemas/InboundDir"
+          type: array
+        disks:
+          items:
+            $ref: "#/components/schemas/DiskInfo"
+          type: array
+        nodelists:
+          items:
+            $ref: "#/components/schemas/LoadedNodelist"
+          type: array
+        last_24h:
+          $ref: "#/components/schemas/RecentResults"
+        partials:
+          description: Number of partial transfers.
+          type: integer
+      type: object
+    PartialsResponse:
+      example:
+        timeout_hours: 0
+        partials:
+        - node: node
+          expires: 2000-01-23T04:56:07.000+00:00
+          legacy: true
+          size: 6
+          name: name
+          have: 1
+          modified: 2000-01-23T04:56:07.000+00:00
+          in_use: true
+          id: id
+          secure: true
+        - node: node
+          expires: 2000-01-23T04:56:07.000+00:00
+          legacy: true
+          size: 6
+          name: name
+          have: 1
+          modified: 2000-01-23T04:56:07.000+00:00
+          in_use: true
+          id: id
+          secure: true
+      properties:
+        timeout_hours:
+          description: stale_partial_timeout; negative when cleanup is off.
+          type: integer
+        partials:
+          items:
+            $ref: "#/components/schemas/PartialFile"
+          type: array
+      type: object
+    AuthInfo:
+      example:
+        auth_required: true
+      properties:
+        auth_required:
+          type: boolean
+      type: object
+    LoginRequest:
+      example:
+        token: token
+      properties:
+        token:
+          type: string
+      required:
+      - token
+      type: object
+    PartialFile:
+      example:
+        node: node
+        expires: 2000-01-23T04:56:07.000+00:00
+        legacy: true
+        size: 6
+        name: name
+        have: 1
+        modified: 2000-01-23T04:56:07.000+00:00
+        in_use: true
+        id: id
+        secure: true
+      properties:
+        id:
+          description: Path relative to temp_inbound; pass it to DELETE.
+          type: string
+        node:
+          type: string
+        secure:
+          type: boolean
+        name:
+          type: string
+        size:
+          format: int64
+          type: integer
+        have:
+          format: int64
+          type: integer
+        modified:
+          format: date-time
+          type: string
+        expires:
+          format: date-time
+          type: string
+        in_use:
+          type: boolean
+        legacy:
           type: boolean
       type: object
     NodeUpdate:
@@ -236,12 +906,20 @@ components:
     SessionInfo:
       example:
         current_file: file.pkt
+        end_time: 2000-01-23T04:56:07.000+00:00
+        bytes_received: 9
+        remote: 127.0.0.1:54321
+        error: "handshake failed: remote did not present called address 2:5020/2"
+        secure: true
+        bytes_sent: 2
+        file_size: 5
+        files_sent: 5
+        imported: true
         started_at: 2000-01-23T04:56:07.000+00:00
         id: 127.0.0.1:54321
         state: Receiving
-        remote: 127.0.0.1:54321
-        file_pos: 0
-        file_size: 6
+        file_pos: 1
+        files_received: 7
         direction: IN
       properties:
         id:
@@ -270,53 +948,149 @@ components:
         started_at:
           format: date-time
           type: string
+        end_time:
+          format: date-time
+          type: string
+        error:
+          description: Why the session failed; empty when it did not.
+          example: "handshake failed: remote did not present called address 2:5020/2"
+          type: string
+        secure:
+          description: Authenticated by password.
+          type: boolean
+        files_sent:
+          type: integer
+        bytes_sent:
+          format: int64
+          type: integer
+        files_received:
+          type: integer
+        bytes_received:
+          format: int64
+          type: integer
+        imported:
+          description: Taken over from the session log (no security or error details).
+          type: boolean
       type: object
     AppStatus:
       example:
         outbound_queue:
         - flavor: Crash
-          echomail_size: 2
+          echomail_size: 7
           address: 2:5083/85.1
-          files: 5
+          suspended_until: 2000-01-23T04:56:07.000+00:00
+          files: 2
           is_suspended: true
-          netmail_size: 5
+          netmail_size: 4
           is_busy: true
+          suspend_reason: "3 failed calls; last: failed to connect to ...: connection\
+            \ refused"
         - flavor: Crash
-          echomail_size: 2
+          echomail_size: 7
           address: 2:5083/85.1
-          files: 5
+          suspended_until: 2000-01-23T04:56:07.000+00:00
+          files: 2
           is_suspended: true
-          netmail_size: 5
+          netmail_size: 4
           is_busy: true
+          suspend_reason: "3 failed calls; last: failed to connect to ...: connection\
+            \ refused"
         sessions:
           key:
             current_file: file.pkt
+            end_time: 2000-01-23T04:56:07.000+00:00
+            bytes_received: 9
+            remote: 127.0.0.1:54321
+            error: "handshake failed: remote did not present called address 2:5020/2"
+            secure: true
+            bytes_sent: 2
+            file_size: 5
+            files_sent: 5
+            imported: true
             started_at: 2000-01-23T04:56:07.000+00:00
             id: 127.0.0.1:54321
             state: Receiving
-            remote: 127.0.0.1:54321
-            file_pos: 0
-            file_size: 6
+            file_pos: 1
+            files_received: 7
             direction: IN
         address: 2:5020/828.0
-        version: "0.1"
+        nodes:
+          key:
+            last_secure: true
+            sessions: 0
+            address: address
+            last_success: 2000-01-23T04:56:07.000+00:00
+            last_failure: 2000-01-23T04:56:07.000+00:00
+            failed_in_a_row: 6
+            last_error: last_error
+        started_at: 2000-01-23T04:56:07.000+00:00
+        recent_sessions:
+        - current_file: file.pkt
+          end_time: 2000-01-23T04:56:07.000+00:00
+          bytes_received: 9
+          remote: 127.0.0.1:54321
+          error: "handshake failed: remote did not present called address 2:5020/2"
+          secure: true
+          bytes_sent: 2
+          file_size: 5
+          files_sent: 5
+          imported: true
+          started_at: 2000-01-23T04:56:07.000+00:00
+          id: 127.0.0.1:54321
+          state: Receiving
+          file_pos: 1
+          files_received: 7
+          direction: IN
+        - current_file: file.pkt
+          end_time: 2000-01-23T04:56:07.000+00:00
+          bytes_received: 9
+          remote: 127.0.0.1:54321
+          error: "handshake failed: remote did not present called address 2:5020/2"
+          secure: true
+          bytes_sent: 2
+          file_size: 5
+          files_sent: 5
+          imported: true
+          started_at: 2000-01-23T04:56:07.000+00:00
+          id: 127.0.0.1:54321
+          state: Receiving
+          file_pos: 1
+          files_received: 7
+          direction: IN
+        next_scan_at: 2000-01-23T04:56:07.000+00:00
+        version: 0.3.0-alpha
         muted: true
-        next_scan_in: 1
-        uptime: 1h2m3s
+        next_scan_in: 3
+        uptime: 01:02:03
       properties:
         address:
           example: 2:5020/828.0
           type: string
         version:
-          example: "0.1"
+          example: 0.3.0-alpha
           type: string
         uptime:
-          example: 1h2m3s
+          example: 01:02:03
           type: string
+        started_at:
+          format: date-time
+          type: string
+        next_scan_at:
+          format: date-time
+          type: string
+        nodes:
+          additionalProperties:
+            $ref: "#/components/schemas/NodeStat"
+          description: "Results per queued node, keyed by address."
+          type: object
         sessions:
           additionalProperties:
             $ref: "#/components/schemas/SessionInfo"
           type: object
+        recent_sessions:
+          items:
+            $ref: "#/components/schemas/SessionInfo"
+          type: array
         next_scan_in:
           description: Seconds until next scan
           type: integer
@@ -332,6 +1106,7 @@ components:
         flavor: normal
         address: 2:5083/85.1
         action: force_scan
+        suspended: true
         command: echo 'Hourly check-in from momail scheduler'
       properties:
         action:
@@ -339,13 +1114,14 @@ components:
           enum:
           - force_scan
           - queue_poll
+          - call_now
           - run_task
           - mute
           - unmute
           - reload_config
           type: string
         address:
-          description: The FidoNet address for 'queue_poll' action.
+          description: The FidoNet address for the 'queue_poll' and 'call_now' actions.
           example: 2:5083/85.1
           type: string
         flavor:
@@ -353,6 +1129,9 @@ components:
           description: "The flavor of poll file to create. Can be 'crash', 'direct',\
             \ 'hold', or 'normal'."
           type: string
+        suspended:
+          description: "For 'queue_poll', suspend the node at once."
+          type: boolean
         command:
           description: "The exact command string for 'run_task' action, as defined\
             \ in config."
@@ -387,5 +1166,12 @@ components:
       type: object
   securitySchemes:
     bearerAuth:
+      description: The api_token from config.yaml. Without a token the API listens
+        on 127.0.0.1 and only answers requests addressed to localhost.
       scheme: bearer
       type: http
+    cookieAuth:
+      description: Set by POST /api/login; used by the dashboard.
+      in: cookie
+      name: momail_token
+      type: apiKey
