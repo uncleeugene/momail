@@ -113,6 +113,9 @@ insecure_inbound: "./run/inbound/unprotected"
 secure_inbound: "./run/inbound"
 
 # Directory for temporary files currently being received.
+# Partial files are kept per sending node (e.g. "2.5020.2.0/" for password-
+# protected sessions, "2.5020.2.0.insecure/" otherwise) as
+# <name>.<size>.<time>.part, so an interrupted transfer can be resumed.
 temp_inbound: "./run/inbound/temp"
 
 # Root directory for the outbound mail queue.

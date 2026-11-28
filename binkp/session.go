@@ -79,6 +79,7 @@ type Session struct {
 	// Receive state
 	currentFile   *os.File
 	recvName      string
+	recvTmpPath   string // partial file in the temp dir; see tempPartPath
 	recvTimestamp string
 	recvSize      int64
 	recvBytes     int64
@@ -375,6 +376,7 @@ func (s *Session) Run() (err error) {
 
 		if s.currentFile != nil {
 			s.currentFile.Close()
+			s.releaseTemp()
 		}
 		s.executePendingTriggers()
 		s.logSummary(err)
@@ -817,12 +819,13 @@ func (s *Session) handleFile(args string) error {
 
 	// Security: Ensure we only write to the temp directory
 	baseName := filepath.Base(name)
-	if err := os.MkdirAll(s.config.TempInbound, 0755); err != nil {
+	tmpPath := s.tempPath(baseName, size, timestamp)
+	if err := os.MkdirAll(filepath.Dir(tmpPath), 0755); err != nil {
 		return fmt.Errorf("failed to create temp dir: %w", err)
 	}
-	tmpPath := filepath.Join(s.config.TempInbound, baseName)
 
 	var f *os.File
+	var claimed bool
 
 	if offset > 0 {
 		// The remote wants to resume. We can continue only if we hold at
@@ -844,6 +847,10 @@ func (s *Session) handleFile(args string) error {
 			s.skipData = true
 			return s.writeCommand(M_GET, fmt.Sprintf("%s %d %s %d", name, size, timestamp, have))
 		}
+		if !claimTemp(tmpPath, s.id) {
+			return s.skipBusyTemp(name, size, timestamp)
+		}
+		claimed = true
 		log.Println(logutil.Info("Resuming download for %s at offset %d", baseName, offset))
 		f, err = os.OpenFile(tmpPath, os.O_WRONLY, 0644)
 		if err == nil {
@@ -855,12 +862,19 @@ func (s *Session) handleFile(args string) error {
 		}
 	} else {
 		// Start from beginning
+		if !claimTemp(tmpPath, s.id) {
+			return s.skipBusyTemp(name, size, timestamp)
+		}
+		claimed = true
 		f, err = os.Create(tmpPath)
 	}
 
 	if err != nil {
 		if f != nil {
 			f.Close()
+		}
+		if claimed {
+			releaseTemp(tmpPath)
 		}
 		s.skipData = true
 		s.writeCommand(M_SKIP, fmt.Sprintf("%s %d %s", name, size, timestamp)) // Tell remote to skip this file
@@ -869,6 +883,7 @@ func (s *Session) handleFile(args string) error {
 
 	s.currentFile = f
 	s.recvName = baseName
+	s.recvTmpPath = tmpPath
 	s.recvTimestamp = timestamp
 	s.recvSize = size
 	s.recvBytes = offset // Start counting from the offset
@@ -917,6 +932,7 @@ func (s *Session) abandonCurrentFile(reason string) {
 	log.Println(logutil.Warn("%s incomplete (%d of %d bytes): %s. Keeping it for resume.", s.recvName, s.recvBytes, s.recvSize, reason))
 	s.currentFile.Close()
 	s.currentFile = nil
+	s.releaseTemp()
 }
 
 func (s *Session) handleEOB() error {
@@ -946,6 +962,7 @@ func (s *Session) finishCurrentFile() error {
 	fmt.Println() // Finish progress bar line
 	s.currentFile.Close()
 	s.currentFile = nil
+	defer s.releaseTemp()
 
 	var destDir string
 
@@ -971,16 +988,17 @@ func (s *Session) finishCurrentFile() error {
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return err
 	}
-	src := filepath.Join(s.config.TempInbound, s.recvName)
-	dst := filepath.Join(destDir, s.recvName)
-
-	if err := os.Rename(src, dst); err != nil {
+	dst, err := moveToInbound(s.recvTmpPath, destDir, s.recvName)
+	if err != nil {
 		log.Println(logutil.Error("Error moving file to inbound: %v", err))
 		// The remote waits for a reply to every file before M_EOB; M_SKIP
 		// tells it to keep the file and offer it again later.
 		return s.writeCommand(M_SKIP, fmt.Sprintf("%s %d %s", s.recvName, s.recvBytes, s.recvTimestamp))
 	}
 
+	if filepath.Base(dst) != s.recvName {
+		log.Println(logutil.Warn("%s already exists in inbound; saved as %s.", s.recvName, filepath.Base(dst)))
+	}
 	log.Println(logutil.Success("Received %s successfully.", s.recvName))
 
 	s.filesReceived++
@@ -991,6 +1009,137 @@ func (s *Session) finishCurrentFile() error {
 	// Send M_GOT to confirm receipt
 	// M_GOT args: filename size timestamp
 	return s.writeCommand(M_GOT, fmt.Sprintf("%s %d %s", s.recvName, s.recvBytes, s.recvTimestamp))
+}
+
+// tempPath returns where a file being received is kept until it is complete.
+func (s *Session) tempPath(name string, size int64, timestamp string) string {
+	var owner *ftn.FidoAddress
+	secure := false
+	switch {
+	case s.activeLink != nil && s.activeLink.Password != "":
+		// Authenticated by password: the address is proven.
+		owner, secure = s.activeLink.ParsedAddress, true
+	case s.isOutgoing:
+		// We called this address and the remote presented it.
+		owner = s.remoteLink.ParsedAddress
+	case len(s.remoteAddrs) > 0:
+		owner = s.remoteAddrs[0]
+	}
+	return tempPartPath(s.config.TempInbound, owner, secure, name, size, timestamp)
+}
+
+// tempPartPath names a partial file after the sending node and the file's
+// name, size and time, so files of the same name from different nodes, or a
+// changed file under an old name, never share (and resume into) one temp
+// file. Unauthenticated sessions get their own directory per node, so a
+// system claiming someone else's address cannot feed data into their resumes.
+func tempPartPath(tempDir string, owner *ftn.FidoAddress, secure bool, name string, size int64, timestamp string) string {
+	node := "unknown"
+	if owner != nil {
+		node = fmt.Sprintf("%d.%d.%d.%d", owner.Zone, owner.Net, owner.Node, owner.Point)
+	}
+	if !secure {
+		node += ".insecure"
+	}
+	ts, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil {
+		ts = 0
+	}
+	return filepath.Join(tempDir, node, fmt.Sprintf("%s.%d.%d.part", name, size, ts))
+}
+
+// tempInUse holds the partial files being written by running sessions, so
+// two sessions with the same node never write one file at the same time.
+var tempInUse sync.Map
+
+func claimTemp(path, sessionID string) bool {
+	_, busy := tempInUse.LoadOrStore(path, sessionID)
+	return !busy
+}
+
+func releaseTemp(path string) {
+	tempInUse.Delete(path)
+}
+
+func (s *Session) releaseTemp() {
+	if s.recvTmpPath != "" {
+		releaseTemp(s.recvTmpPath)
+		s.recvTmpPath = ""
+	}
+}
+
+// skipBusyTemp refuses a file another session is receiving right now; the
+// remote keeps it and offers it again later.
+func (s *Session) skipBusyTemp(name string, size int64, timestamp string) error {
+	log.Println(logutil.Warn("%s is being received by another session; skipping it for now.", name))
+	s.skipData = true
+	return s.writeCommand(M_SKIP, fmt.Sprintf("%s %d %s", name, size, timestamp))
+}
+
+// inboundMu serialises choosing a free name in inbound and moving the file
+// there, so concurrent sessions cannot pick the same name.
+var inboundMu sync.Mutex
+
+// moveToInbound moves a completed file into dir under name, or under a free
+// variant of name if a file of that name is already waiting there (os.Rename
+// would silently replace it). It returns the final path.
+func moveToInbound(src, dir, name string) (string, error) {
+	inboundMu.Lock()
+	defer inboundMu.Unlock()
+
+	dst := filepath.Join(dir, name)
+	for i := 0; fileExists(dst); i++ {
+		alt, ok := altInboundName(name, i)
+		if !ok {
+			return "", fmt.Errorf("no free name in %s for %s", dir, name)
+		}
+		dst = filepath.Join(dir, alt)
+	}
+	if err := os.Rename(src, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+const bundleSuffixes = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+// altInboundName returns the i-th alternative for name. For ArcMail bundles
+// (.mo0 to .su9 etc.) only the last character of the extension changes, so
+// tossers still recognise the file; other files get "-N" before the
+// extension.
+func altInboundName(name string, i int) (string, bool) {
+	ext := filepath.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+	if isBundleExt(ext) {
+		if i >= len(bundleSuffixes) {
+			return "", false
+		}
+		c := string(bundleSuffixes[i])
+		if strings.ToUpper(ext) == ext {
+			c = strings.ToUpper(c)
+		}
+		return base + ext[:3] + c, true
+	}
+	if i >= 1000 {
+		return "", false
+	}
+	return fmt.Sprintf("%s-%d%s", base, i+1, ext), true
+}
+
+func isBundleExt(ext string) bool {
+	if len(ext) != 4 {
+		return false
+	}
+	switch strings.ToLower(ext[1:3]) {
+	case "mo", "tu", "we", "th", "fr", "sa", "su":
+		return strings.ContainsRune(bundleSuffixes, rune(strings.ToLower(ext[3:])[0]))
+	}
+	return false
 }
 
 func (s *Session) executeTriggers(path string) {

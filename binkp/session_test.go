@@ -576,8 +576,7 @@ func (p *peer) finish(done <-chan error) {
 func TestResumeAtUnknownOffsetAsksForWhatWeHave(t *testing.T) {
 	link := config.Link{Address: "2:5020/2", Password: "secret"}
 	cfg := testConfig(t, link)
-	os.MkdirAll(cfg.TempInbound, 0755)
-	mkfile(t, filepath.Join(cfg.TempInbound, "x.pkt"), "abc")
+	mkpart(t, cfg, "2:5020/2", true, "x.pkt", 10, "123", "abc")
 
 	p, done := startSession(t, cfg, &cfg.Links[0])
 	outgoingHandshake(t, p, "2:5020/2@fidonet")
@@ -603,8 +602,7 @@ func TestResumeAtUnknownOffsetAsksForWhatWeHave(t *testing.T) {
 func TestResumeDropsBytesPastOffset(t *testing.T) {
 	link := config.Link{Address: "2:5020/2", Password: "secret"}
 	cfg := testConfig(t, link)
-	os.MkdirAll(cfg.TempInbound, 0755)
-	mkfile(t, filepath.Join(cfg.TempInbound, "x.pkt"), "abcXXXXXX")
+	mkpart(t, cfg, "2:5020/2", true, "x.pkt", 10, "123", "abcXXXXXX")
 
 	p, done := startSession(t, cfg, &cfg.Links[0])
 	outgoingHandshake(t, p, "2:5020/2@fidonet")
@@ -637,7 +635,8 @@ func TestPartialFileAtEOBNotAccepted(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.SecureInbound, "y.pkt")); !os.IsNotExist(err) {
 		t.Fatal("partial file was moved to inbound")
 	}
-	if info, err := os.Stat(filepath.Join(cfg.TempInbound, "y.pkt")); err != nil || info.Size() != 4 {
+	part := tempPartPath(cfg.TempInbound, mustAddr(t, "2:5020/2"), true, "y.pkt", 10, "0")
+	if info, err := os.Stat(part); err != nil || info.Size() != 4 {
 		t.Fatal("partial file not kept in temp for resume")
 	}
 }
@@ -689,4 +688,107 @@ func TestCalledAddressMustBePresented(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("session did not end")
 	}
+}
+
+// mkpart creates a partial file in temp as a session with addr would have left it.
+func mkpart(t *testing.T, cfg *config.Config, addr string, secure bool, name string, size int64, ts, content string) string {
+	t.Helper()
+	path := tempPartPath(cfg.TempInbound, mustAddr(t, addr), secure, name, size, ts)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return mkfile(t, path, content)
+}
+
+// A partial file left by one node must not be resumed by another node that
+// sends a file of the same name, nor by the same node for a changed file.
+func TestPartialFilesAreNotShared(t *testing.T) {
+	cases := []struct {
+		name, partAddr string
+		partSize       int64
+		partTime       string
+	}{
+		{"other node, same file", "2:5020/3", 10, "0"},
+		{"same node, changed file", "2:5020/2", 12, "99"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			link := config.Link{Address: "2:5020/2", Password: "secret"}
+			cfg := testConfig(t, link)
+			mkpart(t, cfg, tc.partAddr, true, "same.pkt", tc.partSize, tc.partTime, "OTHR")
+
+			p, done := startSession(t, cfg, &cfg.Links[0])
+			outgoingHandshake(t, p, "2:5020/2@fidonet")
+			p.send(M_FILE, "same.pkt 10 0 4")
+			if cmd, data := p.next(); cmd != M_GET || data != "same.pkt 10 0 0" {
+				t.Fatalf("expected M_GET from 0, got %d %q", cmd, data)
+			}
+			p.send(M_FILE, "same.pkt 10 0 0")
+			p.sendData([]byte("0123456789"))
+			if cmd, _ := p.next(); cmd != M_GOT {
+				t.Fatalf("expected M_GOT, got %d", cmd)
+			}
+			p.finish(done)
+
+			got, _ := os.ReadFile(filepath.Join(cfg.SecureInbound, "same.pkt"))
+			if string(got) != "0123456789" {
+				t.Fatalf("received %q", got)
+			}
+		})
+	}
+}
+
+// A file of the same name already waiting in inbound must not be replaced.
+func TestInboundFileNotOverwritten(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	os.MkdirAll(cfg.SecureInbound, 0755)
+	mkfile(t, filepath.Join(cfg.SecureInbound, "0000fffe.SU0"), "first")
+	mkfile(t, filepath.Join(cfg.SecureInbound, "0000fffe.SU1"), "second")
+	mkfile(t, filepath.Join(cfg.SecureInbound, "abc.pkt"), "first")
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+	for _, name := range []string{"0000fffe.SU0", "abc.pkt"} {
+		p.send(M_FILE, name+" 3 0 0")
+		p.sendData([]byte("new"))
+		if cmd, data := p.next(); cmd != M_GOT || data != name+" 3 0" {
+			t.Fatalf("expected M_GOT for %s, got %d %q", name, cmd, data)
+		}
+	}
+	p.finish(done)
+
+	want := map[string]string{
+		"0000fffe.SU0": "first",
+		"0000fffe.SU1": "second",
+		"0000fffe.SU2": "new",
+		"abc.pkt":      "first",
+		"abc-1.pkt":    "new",
+	}
+	for name, content := range want {
+		got, err := os.ReadFile(filepath.Join(cfg.SecureInbound, name))
+		if err != nil || string(got) != content {
+			t.Errorf("%s = %q (%v), want %q", name, got, err, content)
+		}
+	}
+}
+
+// Two sessions must never write the same partial file at once.
+func TestBusyPartialFileIsSkipped(t *testing.T) {
+	link := config.Link{Address: "2:5020/2", Password: "secret"}
+	cfg := testConfig(t, link)
+	path := tempPartPath(cfg.TempInbound, mustAddr(t, "2:5020/2"), true, "busy.pkt", 10, "0")
+	if !claimTemp(path, "other session") {
+		t.Fatal("could not claim")
+	}
+	defer releaseTemp(path)
+
+	p, done := startSession(t, cfg, &cfg.Links[0])
+	outgoingHandshake(t, p, "2:5020/2@fidonet")
+	p.send(M_FILE, "busy.pkt 10 0 0")
+	p.sendData([]byte("0123456789"))
+	if cmd, data := p.next(); cmd != M_SKIP || data != "busy.pkt 10 0" {
+		t.Fatalf("expected M_SKIP, got %d %q", cmd, data)
+	}
+	p.finish(done)
 }
