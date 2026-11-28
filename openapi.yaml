@@ -1,8 +1,21 @@
 openapi: 3.0.0
 info:
   title: MoMail API
-  description: API for monitoring and controlling the MoMail FTN mailer.
-  version: "0.1.0"
+  description: |
+    API for monitoring and controlling the MoMail FTN mailer.
+
+    Authentication: when `api_token` is set, send it as `Authorization: Bearer <token>`
+    (or use the dashboard's cookie from `POST /api/login`). Without a token the API
+    listens on 127.0.0.1 and only answers requests addressed to localhost.
+
+    Requests that change state (POST, PATCH, DELETE with a body) must be
+    `application/json`; browser requests must come from the API's own origin.
+
+    Live streams (WebSocket, same origin): `/api/events` pushes
+    `{"type": "status", "data": AppStatus}` on every change (at most four times
+    a second, at least every 15 s); `/api/logstream` sends log lines as text,
+    starting with the most recent 200.
+  version: "0.3.0"
 servers:
   - url: http://localhost:8080
     description: Local development server
@@ -77,8 +90,17 @@ paths:
         description: FidoNet address (e.g. 2:5083/85.1)
     delete:
       summary: Delete Poll
-      description: Deletes the poll (flow files) for the specified node.
+      description: |
+        Deletes the poll (flow files) for the specified node. With
+        `delete_files=true` it also deletes the node's netmail packets and the
+        flow entries marked to be deleted (^, -) or truncated (#) after
+        sending. Plain flow entries are never deleted.
       operationId: deletePoll
+      parameters:
+        - in: query
+          name: delete_files
+          schema:
+            type: boolean
       responses:
         '200':
           description: Poll deleted successfully.
@@ -108,6 +130,181 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ControlResponse'
+
+  /api/queue/{address}/files:
+    parameters:
+      - in: path
+        name: address
+        schema:
+          type: string
+        required: true
+    get:
+      summary: List Queued Files
+      description: Lists everything queued for a node, in sending order.
+      operationId: getQueuedFiles
+      responses:
+        '200':
+          description: Queued files.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/QueuedFile'
+
+  /api/sessions:
+    get:
+      summary: Session History
+      description: Finished sessions and failed calls, newest first (the most recent 1000).
+      operationId: getSessions
+      parameters:
+        - { in: query, name: offset, schema: { type: integer, default: 0 } }
+        - { in: query, name: limit, schema: { type: integer, default: 50, maximum: 500 } }
+        - { in: query, name: remote, schema: { type: string }, description: Only this node }
+        - { in: query, name: failed, schema: { type: boolean }, description: Only failed sessions }
+      responses:
+        '200':
+          description: A page of sessions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  offset: { type: integer }
+                  sessions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SessionInfo'
+
+  /api/stats:
+    get:
+      summary: Traffic per Day
+      operationId: getStats
+      parameters:
+        - { in: query, name: days, schema: { type: integer, default: 30, maximum: 90 } }
+      responses:
+        '200':
+          description: One entry per day, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  days:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DayStat'
+
+  /api/links:
+    get:
+      summary: Configured Links
+      description: The links from config.yaml with their recent results and queue state.
+      operationId: getLinks
+      responses:
+        '200':
+          description: Links.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LinkInfo'
+
+  /api/health:
+    get:
+      summary: Health Checks
+      description: Inbound backlog, disk space, nodelist age and the failure rate of the last 24 hours.
+      operationId: getHealth
+      responses:
+        '200':
+          description: Health summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        level: { type: string, enum: [ok, warn, error] }
+                        title: { type: string }
+                        detail: { type: string }
+                  inbound: { type: array, items: { type: object } }
+                  disks: { type: array, items: { type: object } }
+                  nodelists: { type: array, items: { type: object } }
+                  last_24h: { type: object, properties: { total: { type: integer }, failed: { type: integer } } }
+                  partials: { type: integer }
+
+  /api/partials:
+    get:
+      summary: Partial Transfers
+      description: Incomplete files kept in temp_inbound for resume.
+      operationId: getPartials
+      responses:
+        '200':
+          description: Partial files.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  timeout_hours: { type: integer }
+                  partials:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PartialFile'
+    delete:
+      summary: Delete a Partial Transfer
+      operationId: deletePartial
+      parameters:
+        - { in: query, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Deleted. }
+        '400': { description: Invalid id. }
+        '404': { description: Not found. }
+        '409': { description: A session is receiving this file. }
+
+  /api/login:
+    get:
+      summary: Is a Token Required
+      security: []
+      operationId: getAuth
+      responses:
+        '200':
+          description: Whether api_token is set.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  auth_required: { type: boolean }
+    post:
+      summary: Sign In
+      description: Exchanges a valid token for an HttpOnly, SameSite=Strict cookie (used by the dashboard).
+      security: []
+      operationId: login
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token: { type: string }
+      responses:
+        '200': { description: Signed in. }
+        '401': { description: Wrong token. }
+
+  /api/logout:
+    post:
+      summary: Sign Out
+      security: []
+      operationId: logout
+      responses:
+        '200': { description: Cookie cleared. }
 
   /api/nodelist/{address}:
     parameters:
@@ -140,6 +337,10 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: momail_token
 
   schemas:
     QueueEntry:
@@ -169,6 +370,73 @@ components:
         is_busy:
           type: boolean
           description: Whether the node is currently busy/locked.
+        suspended_until:
+          type: string
+          format: date-time
+          description: When the suspension ends, if suspended.
+        suspend_reason:
+          type: string
+          example: "3 failed calls; last: failed to connect to ...: connection refused"
+
+    QueuedFile:
+      type: object
+      properties:
+        name: { type: string }
+        path: { type: string }
+        size: { type: integer, format: int64 }
+        missing: { type: boolean }
+        kind: { type: string, enum: [netmail, file] }
+        flavor: { type: string, enum: [Crash, Direct, Hold, Normal] }
+        after: { type: string, enum: [delete, truncate, keep], description: What happens to the file once the remote confirms it. }
+        source: { type: string, description: The bundle or flow file that lists it. }
+
+    NodeStat:
+      type: object
+      properties:
+        address: { type: string }
+        sessions: { type: integer }
+        last_success: { type: string, format: date-time }
+        last_failure: { type: string, format: date-time }
+        last_error: { type: string }
+        failed_in_a_row: { type: integer }
+        last_secure: { type: boolean }
+
+    LinkInfo:
+      type: object
+      properties:
+        address: { type: string }
+        host: { type: string }
+        has_password: { type: boolean }
+        lookup_method: { type: string }
+        working_time: { type: string }
+        active: { type: boolean }
+        stats: { $ref: '#/components/schemas/NodeStat' }
+        queue: { $ref: '#/components/schemas/QueueEntry' }
+
+    DayStat:
+      type: object
+      properties:
+        date: { type: string, example: "2026-11-28" }
+        sessions: { type: integer }
+        failed: { type: integer }
+        files_in: { type: integer }
+        files_out: { type: integer }
+        bytes_in: { type: integer, format: int64 }
+        bytes_out: { type: integer, format: int64 }
+
+    PartialFile:
+      type: object
+      properties:
+        id: { type: string, description: Path relative to temp_inbound; pass it to DELETE. }
+        node: { type: string }
+        secure: { type: boolean }
+        name: { type: string }
+        size: { type: integer, format: int64 }
+        have: { type: integer, format: int64 }
+        modified: { type: string, format: date-time }
+        expires: { type: string, format: date-time }
+        in_use: { type: boolean }
+        legacy: { type: boolean }
 
     NodeUpdate:
       type: object
@@ -235,6 +503,20 @@ components:
         end_time:
           type: string
           format: date-time
+        error:
+          type: string
+          description: Why the session failed; empty when it did not.
+          example: "handshake failed: remote did not present called address 2:5020/2"
+        secure:
+          type: boolean
+          description: Authenticated by password.
+        files_sent: { type: integer }
+        bytes_sent: { type: integer, format: int64 }
+        files_received: { type: integer }
+        bytes_received: { type: integer, format: int64 }
+        imported:
+          type: boolean
+          description: Taken over from the session log (no security or error details).
 
     AppStatus:
       type: object
@@ -244,10 +526,21 @@ components:
           example: "2:5020/828.0"
         version:
           type: string
-          example: "0.1"
+          example: "0.3.0-alpha"
         uptime:
           type: string
-          example: "1h2m3s"
+          example: "01:02:03"
+        started_at:
+          type: string
+          format: date-time
+        next_scan_at:
+          type: string
+          format: date-time
+        nodes:
+          type: object
+          description: Results per queued node, keyed by address.
+          additionalProperties:
+            $ref: '#/components/schemas/NodeStat'
         sessions:
           type: object
           additionalProperties:
@@ -273,15 +566,18 @@ components:
         action:
           type: string
           description: The control action to perform.
-          enum: [force_scan, queue_poll, run_task, mute, unmute, reload_config]
+          enum: [force_scan, queue_poll, call_now, run_task, mute, unmute, reload_config]
         address:
           type: string
-          description: The FidoNet address for 'queue_poll' action.
+          description: The FidoNet address for the 'queue_poll' and 'call_now' actions.
           example: "2:5083/85.1"
         flavor:
           type: string
           description: The flavor of poll file to create. Can be 'crash', 'direct', 'hold', or 'normal'.
           default: "normal"
+        suspended:
+          type: boolean
+          description: For 'queue_poll', suspend the node at once.
         command:
           type: string
           description: The exact command string for 'run_task' action, as defined in config.
@@ -311,3 +607,4 @@ components:
 
 security:
   - bearerAuth: []
+  - cookieAuth: []

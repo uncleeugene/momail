@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/acarl005/stripansi"
+	"github.com/fatih/color"
 	"github.com/fsnotify/fsnotify"
 	"gopkg.in/yaml.v3"
 	"uncleeugene.kz/momail/api"
@@ -27,7 +28,7 @@ import (
 	"github.com/urfave/cli/v2"
 )
 
-const Version = "0.2.0-alpha"
+const Version = "0.3.0-alpha"
 
 // ansiStrippingWriter is an io.Writer that strips ANSI escape codes
 // before writing to the underlying writer.
@@ -103,6 +104,7 @@ func main() {
 			}
 
 			cfg.Version = Version
+			monitor.SetVersion(Version)
 			monitor.SetNodeAddress(cfg.ParsedAddress.String())
 
 			// Setup Logging
@@ -113,7 +115,15 @@ func main() {
 
 			// Start the log streaming hub
 			go logstream.LogHub.Run()
-			log.SetOutput(io.MultiWriter(os.Stdout, &ansiStrippingWriter{writer: logWriter}, logstream.LogHub))
+			// Log lines always carry colour codes: the dashboard shows them and
+			// filters by level on them. Where stdout is not a terminal
+			// (systemd, Docker), they are stripped from it like from the file.
+			var stdout io.Writer = os.Stdout
+			if color.NoColor {
+				stdout = &ansiStrippingWriter{writer: os.Stdout}
+				color.NoColor = false
+			}
+			log.SetOutput(io.MultiWriter(stdout, &ansiStrippingWriter{writer: logWriter}, logstream.LogHub))
 
 			// Handle one-off commands that should exit immediately
 			isOneOffCommand := c.IsSet("queue-poll") || c.IsSet("poll")
@@ -121,6 +131,7 @@ func main() {
 				// Fall through to the command handlers below
 			} else {
 				// This is daemon mode
+				loadHistory(cfg)
 				return runDaemon(c, cfg, cfgPath)
 			}
 
@@ -273,7 +284,15 @@ func runDaemon(c *cli.Context, cfg *config.Config, cfgPath string) error {
 					log.Println(logutil.Error("Failed to reload config: %v. Keeping old config.", err))
 				}
 			} else {
+				// Version is not part of the config file; carry it over, or
+				// the reloaded config would announce "VER momail v" to peers.
+				newCfg.Version = Version
+				historyChanged := newCfg.SessionHistory != cfg.SessionHistory
 				cfg = newCfg
+				monitor.SetNodeAddress(cfg.ParsedAddress.String())
+				if historyChanged {
+					loadHistory(cfg)
+				}
 				log.Println(logutil.Success("Configuration reloaded successfully."))
 			}
 			continue // Restart the loop
@@ -343,5 +362,12 @@ func watchConfig(ctx context.Context, wg *sync.WaitGroup, path string, reloadCha
 		case <-ctx.Done():
 			return
 		}
+	}
+}
+
+// loadHistory restores the dashboard's session history and statistics.
+func loadHistory(cfg *config.Config) {
+	if err := monitor.LoadHistory(cfg.SessionHistory, cfg.SessionLog); err != nil {
+		log.Println(logutil.Error("Failed to load session history from %s: %v", cfg.SessionHistory, err))
 	}
 }

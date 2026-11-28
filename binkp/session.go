@@ -142,12 +142,16 @@ type Session struct {
 	// Used only by the sender goroutine, and by Run after it has finished.
 	flowFilesSent []string
 
+	// finalErr is why the session failed, for the monitor.
+	finalErr string
+
 	// Statistics
-	startTime     time.Time
-	filesReceived int
-	bytesReceived int64
-	filesSent     int
-	bytesSent     int64
+	startTime time.Time
+	// Updated by one goroutine and read by the other (updateMonitor).
+	filesReceived atomic.Int64
+	bytesReceived atomic.Int64
+	filesSent     atomic.Int64
+	bytesSent     atomic.Int64
 }
 
 // SentFileInfo tracks information about a file sent during the session.
@@ -361,6 +365,15 @@ func (s *Session) performHandshake() error {
 		}
 	}
 
+	// If not authenticated by password, a configured password-less link
+	// still counts as known (its files go to the secure inbound). Decided
+	// here, before the sender and reader goroutines start.
+	if s.activeLink == nil {
+		if l := s.findLink(); l != nil && l.Password == "" {
+			s.activeLink = l
+		}
+	}
+
 	log.Println(logutil.Success("Handshake complete."))
 	return nil
 }
@@ -385,6 +398,10 @@ func (s *Session) Run() (err error) {
 		finalState := "Finished"
 		if err != nil && err != errSessionFinished {
 			finalState = "Error"
+			if errors.Is(err, ErrRemoteBusy) {
+				finalState = "Busy"
+			}
+			s.finalErr = err.Error()
 		}
 		s.updateMonitor(finalState, "", 0, 0)
 		monitor.UnregisterSession(s.id)
@@ -986,13 +1003,6 @@ func (s *Session) finishCurrentFile() error {
 
 	var destDir string
 
-	// If not explicitly authenticated, check if we match a password-less link
-	if s.activeLink == nil {
-		if l := s.findLink(); l != nil && l.Password == "" {
-			s.activeLink = l
-		}
-	}
-
 	if s.activeLink != nil {
 		// Protected session
 		if s.config.SecureInbound != "" {
@@ -1021,8 +1031,8 @@ func (s *Session) finishCurrentFile() error {
 	}
 	log.Println(logutil.Success("Received %s successfully.", s.recvName))
 
-	s.filesReceived++
-	s.bytesReceived += s.recvBytes
+	s.filesReceived.Add(1)
+	s.bytesReceived.Add(s.recvBytes)
 
 	s.executeTriggers(dst)
 
@@ -1265,12 +1275,6 @@ func (s *Session) runCommand(cmdStr string) {
 }
 
 func (s *Session) sendFiles() error {
-	// If not explicitly authenticated, check if we match a password-less link
-	if s.activeLink == nil {
-		if l := s.findLink(); l != nil && l.Password == "" {
-			s.activeLink = l
-		}
-	}
 
 	if s.config.RefuseInsecureSending && s.activeLink == nil && s.remoteLink == nil {
 		log.Println(logutil.Warn("Session is insecure (unauthenticated). Skipping outbound files."))
@@ -1412,38 +1416,10 @@ type NetmailQueueItem struct {
 
 func (s *Session) processNetmail(cfg *config.Config, remote *ftn.FidoAddress) []NetmailQueueItem {
 	var files []NetmailQueueItem
-
-	// 1. Determine Base Directory
-	// If zones match: outbound/outbound
-	// If zones differ: outbound/outbound.ZZZ (hex zone)
-	var baseDir string
-	if remote.Zone == cfg.DefaultZone {
-		baseDir = filepath.Join(cfg.Outbound, "outbound")
-	} else {
-		baseDir = filepath.Join(cfg.Outbound, fmt.Sprintf("outbound.%03x", remote.Zone))
-	}
-
-	// 2. Determine Filename Base
-	var nameBase string
-	if remote.Point != 0 {
-		// Points: outbound/NNNNFFFF.pnt/0000PPPP
-		// NNNN=Net, FFFF=Node, PPPP=Point (all hex)
-		dir := filepath.Join(baseDir, fmt.Sprintf("%04x%04x.pnt", remote.Net, remote.Node))
-		baseDir = dir
-		nameBase = fmt.Sprintf("0000%04x", remote.Point)
-	} else {
-		// Nodes: outbound/NNNNFFFF
-		nameBase = fmt.Sprintf("%04x%04x", remote.Net, remote.Node)
-	}
-
-	// Check in priority order
-	for _, ext := range []string{".cut", ".dut", ".hut", ".out"} {
-		path := filepath.Join(baseDir, nameBase+ext)
-		if _, err := os.Stat(path); err == nil {
-			// Netmail bundles are sent as uniquely named packet files. To ensure
-			// compatibility with older systems (like DOS), the name is 8.3.
-			files = append(files, NetmailQueueItem{Path: path, Filename: nextPacketName()})
-		}
+	for _, nm := range FindNetmail(cfg, remote) {
+		// Netmail bundles are sent as uniquely named packet files. To ensure
+		// compatibility with older systems (like DOS), the name is 8.3.
+		files = append(files, NetmailQueueItem{Path: nm.Path, Filename: nextPacketName()})
 	}
 	return files
 }
@@ -1640,14 +1616,14 @@ func (s *Session) sendFile(path string, sendAs string, offset int64, after After
 		if err := s.writeData(buf[:n]); err != nil {
 			return err
 		}
-		s.bytesSent += int64(n)
+		s.bytesSent.Add(int64(n))
 		sentBytes += int64(n)
 		s.updateMonitor("Sending", name, sentBytes, info.Size())
 	}
 	if sentBytes < info.Size() {
 		return fmt.Errorf("%s shrank while sending (%d of %d bytes)", path, sentBytes, info.Size())
 	}
-	s.filesSent++
+	s.filesSent.Add(1)
 	return nil
 }
 
@@ -1708,8 +1684,8 @@ func (s *Session) logSummary(err error) {
 
 	summary := fmt.Sprintf("SESSION %s %s %s R:%d/%d S:%d/%d Time:%s",
 		directionColored, remoteColored, statusColored,
-		s.filesReceived, s.bytesReceived,
-		s.filesSent, s.bytesSent,
+		s.filesReceived.Load(), s.bytesReceived.Load(),
+		s.filesSent.Load(), s.bytesSent.Load(),
 		duration.Round(time.Millisecond))
 
 	if s.config.SessionLog != "" {
@@ -1721,7 +1697,7 @@ func (s *Session) logSummary(err error) {
 			log.Println(summary)
 		} else {
 			// Write to session log without color
-			fmt.Fprintf(f, "%s SESSION %s %s %s R:%d/%d S:%d/%d Time:%s\n", time.Now().Format("2006/01/02 15:04:05"), direction, remote, status, s.filesReceived, s.bytesReceived, s.filesSent, s.bytesSent, duration.Round(time.Millisecond))
+			fmt.Fprintf(f, "%s SESSION %s %s %s R:%d/%d S:%d/%d Time:%s\n", time.Now().Format("2006/01/02 15:04:05"), direction, remote, status, s.filesReceived.Load(), s.bytesReceived.Load(), s.filesSent.Load(), s.bytesSent.Load(), duration.Round(time.Millisecond))
 			f.Close()
 		}
 	} else {
@@ -1730,33 +1706,49 @@ func (s *Session) logSummary(err error) {
 	}
 }
 
+// secure reports whether the session was authenticated by a password. It is
+// settled during the handshake, before the transfer goroutines start.
+func (s *Session) secure() bool {
+	return s.activeLink != nil && s.activeLink.Password != ""
+}
+
 func (s *Session) updateMonitor(state, file string, pos, size int64) {
 	direction := "IN"
 	if s.remoteLink != nil {
 		direction = "OUT"
 	}
 
+	// The node: for calls, the address we called (it matches the outbound
+	// queue even if the remote lists another AKA first).
 	remote := s.conn.RemoteAddr().String()
-	if len(s.remoteAddrs) > 0 {
+	if s.remoteLink != nil && s.remoteLink.ParsedAddress != nil {
+		remote = s.remoteLink.ParsedAddress.String()
+	} else if len(s.remoteAddrs) > 0 {
 		remote = s.remoteAddrs[0].String()
-	} else if s.remoteLink != nil {
-		remote = s.remoteLink.Address
 	}
 
 	var endTime time.Time
-	if state == "Finished" || state == "Error" {
+	var errText string
+	if state == "Finished" || state == "Error" || state == "Busy" {
 		endTime = time.Now()
+		errText = s.finalErr
 	}
 
 	monitor.RegisterSession(s.id, monitor.SessionInfo{
-		ID:          s.id,
-		Remote:      remote,
-		Direction:   direction,
-		State:       state,
-		CurrentFile: file,
-		FilePos:     pos,
-		FileSize:    size,
-		StartedAt:   s.startTime,
-		EndTime:     endTime,
+		ID:            s.id,
+		Remote:        remote,
+		Direction:     direction,
+		State:         state,
+		CurrentFile:   file,
+		FilePos:       pos,
+		FileSize:      size,
+		StartedAt:     s.startTime,
+		EndTime:       endTime,
+		Error:         errText,
+		Secure:        s.secure(),
+		FilesSent:     int(s.filesSent.Load()),
+		BytesSent:     s.bytesSent.Load(),
+		FilesReceived: int(s.filesReceived.Load()),
+		BytesReceived: s.bytesReceived.Load(),
 	})
 }

@@ -61,6 +61,11 @@ log_file: "./run/logs/momail.log"
 # Path to the session log file (brief summary of each session).
 session_log: "./run/logs/session.log"
 
+# Session history for the dashboard (error reasons, traffic charts), one JSON
+# object per line, last 90 days. Seeded from session_log on first start.
+# Default: sessions.jsonl next to log_file. Set to "off" to keep it in memory only.
+# session_history: "./run/logs/sessions.jsonl"
+
 # Maximum size for each log file in Kilobytes (KB).
 # When this size is reached, the log file is automatically rotated (renamed to .old).
 # Set to 0 to disable automatic rotation.
@@ -80,8 +85,15 @@ api_port: 8080
 # Secret token for API authentication.
 # If set, clients must provide this token in the Authorization header:
 # Authorization: Bearer <token>
+# The dashboard asks for it once and keeps it in a cookie.
 # Leave commented out to disable API authentication (not recommended for public servers).
 # api_token: "change_this_to_a_secure_random_string"
+
+# Address the API and dashboard listen on. Without api_token the default is
+# "127.0.0.1" (this machine only); with api_token it is all interfaces.
+# In Docker, set api_listen: "0.0.0.0" (and an api_token) to reach the
+# dashboard from outside the container.
+# api_listen: "127.0.0.1"
 
 # -----------------------------------------------------------------------------
 # Scheduler & Timing

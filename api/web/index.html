@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MoMail Dashboard</title>
+    <link rel="stylesheet" href="/dashboard/app.css">
+    <script src="/dashboard/theme.js"></script>
+    <script src="/dashboard/app.js" defer></script>
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <h1>MoMail</h1>
+            <span id="sys-addr" class="muted"></span>
+        </div>
+        <nav id="tabs" class="tabs" aria-label="Sections">
+            <a href="#overview" data-tab="overview">Overview</a>
+            <a href="#sessions" data-tab="sessions">Sessions</a>
+            <a href="#links" data-tab="links">Links</a>
+            <a href="#files" data-tab="files">Inbound &amp; files</a>
+            <a href="#stats" data-tab="stats">Traffic</a>
+            <a href="#log" data-tab="log">Log</a>
+        </nav>
+        <div class="topbar-right">
+            <span id="connection-status" class="badge badge-yellow" role="status">Connecting…</span>
+            <button id="btn-theme" class="btn btn-ghost" type="button" title="Switch light / dark">◐</button>
+            <button id="btn-logout" class="btn btn-ghost" type="button" hidden>Log out</button>
+        </div>
+    </header>
+
+    <main class="container">
+        <div id="health-banner" class="health" hidden></div>
+
+        <!-- Login -->
+        <section id="view-login" class="card login" hidden>
+            <h2>Sign in</h2>
+            <p class="muted">This dashboard is protected by the <code>api_token</code> from the mailer's configuration.</p>
+            <form id="login-form">
+                <label for="login-token">API token</label>
+                <input id="login-token" type="password" autocomplete="current-password" required>
+                <p id="login-error" class="error-text" hidden></p>
+                <button class="btn btn-primary" type="submit">Sign in</button>
+            </form>
+        </section>
+
+        <!-- Overview -->
+        <section id="view-overview" class="view" hidden>
+            <div class="layout-row">
+                <div class="card">
+                    <h2>System</h2>
+                    <dl class="facts">
+                        <dt>Address</dt><dd id="sys-addr2">–</dd>
+                        <dt>Version</dt><dd id="sys-ver">–</dd>
+                        <dt>Uptime</dt><dd id="sys-uptime">–</dd>
+                        <dt>Next scan</dt><dd id="sys-scan">–</dd>
+                    </dl>
+                    <div class="button-row">
+                        <button id="btn-mute" class="btn btn-secondary" type="button">Mute mailer</button>
+                        <button id="btn-scan" class="btn btn-primary" type="button">Force rescan</button>
+                        <button id="btn-reload" class="btn btn-secondary" type="button">Reload configuration</button>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-head">
+                        <h2>Outbound queue</h2>
+                        <button id="btn-add-poll" class="btn btn-primary btn-small" type="button">+ Poll</button>
+                    </div>
+                    <div class="table-wrap">
+                        <table id="queue-table">
+                            <thead><tr><th>Address</th><th>Flavor</th><th class="num">Files</th><th class="num">Netmail</th><th class="num">Echomail</th><th>Status</th><th>Last result</th><th>Actions</th></tr></thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <h2>Active sessions</h2>
+                <div class="table-wrap">
+                    <table id="active-table">
+                        <thead><tr><th>Started</th><th>Dir</th><th>Remote</th><th>State</th><th>Current file</th><th>Progress</th><th class="num">Received</th><th class="num">Sent</th><th class="num">Speed</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-head">
+                    <h2>Recent sessions</h2>
+                    <a href="#sessions" class="btn btn-ghost btn-small">All sessions →</a>
+                </div>
+                <div class="table-wrap">
+                    <table id="recent-table">
+                        <thead><tr><th>Started</th><th>Duration</th><th>Dir</th><th>Remote</th><th>Result</th><th class="num">Received</th><th class="num">Sent</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- Sessions -->
+        <section id="view-sessions" class="view" hidden>
+            <div class="card">
+                <div class="card-head">
+                    <h2>Session history</h2>
+                    <form id="sessions-filter" class="filters">
+                        <input id="sessions-remote" type="search" placeholder="Node, e.g. 2:5020/2" aria-label="Filter by node">
+                        <label class="check"><input id="sessions-failed" type="checkbox"> Failed only</label>
+                    </form>
+                </div>
+                <div class="table-wrap">
+                    <table id="sessions-table">
+                        <thead><tr><th>Started</th><th>Duration</th><th>Dir</th><th>Remote</th><th>Result</th><th>Security</th><th class="num">Received</th><th class="num">Sent</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <div class="pager">
+                    <button id="sessions-prev" class="btn btn-secondary btn-small" type="button">← Newer</button>
+                    <span id="sessions-page" class="muted"></span>
+                    <button id="sessions-next" class="btn btn-secondary btn-small" type="button">Older →</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Links -->
+        <section id="view-links" class="view" hidden>
+            <div class="card">
+                <h2>Configured links</h2>
+                <div class="table-wrap">
+                    <table id="links-table">
+                        <thead><tr><th>Address</th><th>Host</th><th>Password</th><th>Last success</th><th>Last failure</th><th>Queue</th><th>Actions</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- Inbound & files -->
+        <section id="view-files" class="view" hidden>
+            <div class="grid">
+                <div class="card">
+                    <h2>Inbound</h2>
+                    <div id="inbound-list"></div>
+                </div>
+                <div class="card">
+                    <h2>Disk space</h2>
+                    <div id="disk-list"></div>
+                </div>
+                <div class="card">
+                    <h2>Nodelists</h2>
+                    <div id="nodelist-list"></div>
+                </div>
+            </div>
+            <div class="card">
+                <h2>Partial transfers</h2>
+                <p id="partials-note" class="muted"></p>
+                <div class="table-wrap">
+                    <table id="partials-table">
+                        <thead><tr><th>Node</th><th>File</th><th>Progress</th><th>Last written</th><th>Removed after</th><th>Actions</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- Traffic -->
+        <section id="view-stats" class="view viz-root" hidden>
+            <div class="card">
+                <div class="card-head">
+                    <h2>Traffic</h2>
+                    <div class="filters">
+                        <div class="segmented" id="stats-range" role="group" aria-label="Time range">
+                            <button type="button" data-days="7">7 days</button>
+                            <button type="button" data-days="30" class="active">30 days</button>
+                            <button type="button" data-days="90">90 days</button>
+                        </div>
+                        <label class="check"><input id="stats-table-toggle" type="checkbox"> Show as table</label>
+                    </div>
+                </div>
+                <div id="stats-totals" class="tiles"></div>
+                <div id="stats-charts">
+                    <figure class="chart" id="chart-bytes"></figure>
+                    <figure class="chart" id="chart-sessions"></figure>
+                </div>
+                <div id="stats-table" class="table-wrap" hidden></div>
+                <p class="muted small">Totals per calendar day. Kept for 90 days in the session history file.</p>
+            </div>
+        </section>
+
+        <!-- Log -->
+        <section id="view-log" class="view" hidden>
+            <div class="card">
+                <div class="card-head">
+                    <h2>Live log</h2>
+                    <div class="filters">
+                        <select id="log-level" aria-label="Minimum level">
+                            <option value="0">All levels</option>
+                            <option value="1">Info and above</option>
+                            <option value="2">Warnings and errors</option>
+                            <option value="3">Errors only</option>
+                        </select>
+                        <input id="log-search" type="search" placeholder="Search or node address" aria-label="Search the log">
+                        <button id="log-pause" class="btn btn-secondary btn-small" type="button">Pause</button>
+                        <button id="log-download" class="btn btn-secondary btn-small" type="button">Download</button>
+                        <button id="log-clear" class="btn btn-secondary btn-small" type="button">Clear</button>
+                    </div>
+                </div>
+                <div id="log-view" class="log" tabindex="0" aria-live="off"></div>
+                <p id="log-note" class="muted small"></p>
+            </div>
+        </section>
+    </main>
+
+    <!-- Generic dialog -->
+    <dialog id="dialog">
+        <form method="dialog" id="dialog-form">
+            <h2 id="dialog-title"></h2>
+            <div id="dialog-body"></div>
+            <div id="dialog-buttons" class="dialog-buttons"></div>
+        </form>
+    </dialog>
+
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>

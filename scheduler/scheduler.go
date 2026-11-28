@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -23,6 +25,26 @@ import (
 var triggerScan = make(chan string, 1)
 var lastLogState = make(map[string]string)
 var globalNodelist *nodelist.List
+
+// LoadedNodelist describes a nodelist file loaded at startup.
+type LoadedNodelist struct {
+	Path     string    `json:"path"`
+	Modified time.Time `json:"modified"`
+	Nodes    int       `json:"nodes"`
+}
+
+var (
+	nodelistMu      sync.Mutex
+	loadedNodelists []LoadedNodelist
+)
+
+// LoadedNodelists returns the nodelist files currently loaded.
+func LoadedNodelists() []LoadedNodelist {
+	nodelistMu.Lock()
+	defer nodelistMu.Unlock()
+	return append([]LoadedNodelist(nil), loadedNodelists...)
+}
+
 var failureCounts = make(map[string]int)
 var lastAttemptTime = make(map[string]time.Time)
 
@@ -49,6 +71,9 @@ func Start(cfg *config.Config, initialScan bool) (shutdown func()) {
 
 	// Initialize global nodelist
 	globalNodelist = &nodelist.List{Nodes: make(map[string]nodelist.Node)}
+	nodelistMu.Lock()
+	loadedNodelists = nil
+	nodelistMu.Unlock()
 
 	loadList := func(path string) {
 		log.Println(logutil.Info("Loading nodelist from %s...", path))
@@ -57,6 +82,11 @@ func Start(cfg *config.Config, initialScan bool) (shutdown func()) {
 		} else {
 			globalNodelist.Merge(nl)
 			log.Println(logutil.Success("Loaded %d nodes from %s.", len(nl.Nodes), path))
+			if info, err := os.Stat(path); err == nil {
+				nodelistMu.Lock()
+				loadedNodelists = append(loadedNodelists, LoadedNodelist{Path: path, Modified: info.ModTime(), Nodes: len(nl.Nodes)})
+				nodelistMu.Unlock()
+			}
 		}
 	}
 
@@ -156,6 +186,10 @@ func Start(cfg *config.Config, initialScan bool) (shutdown func()) {
 					monitor.SetNextScan(lastScan.Add(minDelay))
 				}
 
+			case addr := <-callNow:
+				handleCallNow(cfg, addr)
+				monitor.SetNextScan(time.Now().Add(minDelay))
+
 			case reason := <-triggerScan:
 				log.Println(logutil.Warn("Outbound scan triggered due to %s", reason))
 				if !monitor.HasActiveSessions() {
@@ -189,105 +223,9 @@ func ScanAndPoll(cfg *config.Config) {
 	queue := scanOutbound(cfg)
 	seen := make(map[string]bool)
 
-	// 3. Poll nodes in the queue
 	for _, entry := range queue {
 		seen[entry.Address] = true
-
-		// Check retry delay to prevent rapid looping on failures
-		if !lastAttemptTime[entry.Address].IsZero() && time.Since(lastAttemptTime[entry.Address]) < time.Duration(cfg.RescanPeriod)*time.Second {
-			continue
-		}
-
-		// Check if node is already active (e.g. incoming session)
-		if monitor.IsNodeActive(entry.Address) {
-			log.Println(logutil.Debug("Node %s is already active. Skipping.", entry.Address))
-			continue
-		}
-
-		// Check busy status
-		target, err := ftn.ParseFidoAddress(entry.Address, 0)
-		var bsyPath string
-		var hldPath string
-		if err == nil {
-			bsyPath, _ = GetBusyFilePath(cfg, target)
-			hldPath, _ = GetHoldFilePath(cfg, target)
-
-			// Check if node is suspended (.hld flag)
-			if hldPath != "" {
-				if info, err := os.Stat(hldPath); err == nil {
-					if time.Since(info.ModTime()) < time.Duration(cfg.HoldTime)*time.Minute {
-						if lastLogState[entry.Address] != "Suspended" {
-							log.Println(logutil.Warn("Node %s is suspended until %s. Skipping.", entry.Address, info.ModTime().Add(time.Duration(cfg.HoldTime)*time.Minute).Format("15:04:05")))
-							lastLogState[entry.Address] = "Suspended"
-						}
-						continue
-					}
-					// Expired, remove it
-					log.Println(logutil.Info("Suspension expired for %s. Removing flag.", entry.Address))
-					os.Remove(hldPath)
-					failureCounts[entry.Address] = 0
-				}
-			}
-
-			if bsyPath != "" {
-				if info, err := os.Stat(bsyPath); err == nil {
-					// Check if stale
-					if cfg.StaleBusyTimeout > 0 && time.Since(info.ModTime()) > time.Duration(cfg.StaleBusyTimeout)*time.Hour {
-						log.Println(logutil.Warn("Removing stale busy flag for %s (age: %s)", entry.Address, time.Since(info.ModTime()).Round(time.Minute)))
-						if err := os.Remove(bsyPath); err != nil {
-							log.Println(logutil.Error("Failed to remove stale busy flag: %v", err))
-							continue
-						}
-					} else {
-						log.Println(logutil.Debug("Node %s is busy (locked). Skipping.", entry.Address))
-						continue
-					}
-				}
-			}
-		}
-
-		// Determine if we should log lookup details to avoid spam on Hold nodes
-		shouldLog := true
-		if entry.Flavor == "Hold" && lastLogState[entry.Address] == entry.Flavor {
-			shouldLog = false
-		}
-		link := findLink(cfg, entry.Address, shouldLog)
-		if link != nil {
-			if entry.Flavor != "Hold" {
-				if bsyPath != "" {
-					createBusyFile(bsyPath)
-				}
-
-				log.Println(logutil.Info("Found mail for %s. Initiating connection...", link.Address))
-				// Update state so we know the last seen state was not Hold
-				lastLogState[entry.Address] = entry.Flavor
-				lastAttemptTime[entry.Address] = time.Now()
-				if err := binkp.Dial(cfg, link); err != nil {
-					log.Println(logutil.Error("Failed to call %s: %v", link.Address, err))
-
-					// Handle failure counting
-					failureCounts[entry.Address]++
-					if failureCounts[entry.Address] >= cfg.MaxDialAttempts {
-						log.Println(logutil.Warn("Max dial attempts (%d) reached for %s. Suspending for %d minutes.", cfg.MaxDialAttempts, entry.Address, cfg.HoldTime))
-						CreateHoldFile(hldPath)
-						failureCounts[entry.Address] = 0
-					}
-				} else {
-					failureCounts[entry.Address] = 0
-				}
-				lastAttemptTime[entry.Address] = time.Now()
-
-				if bsyPath != "" {
-					os.Remove(bsyPath)
-				}
-			} else {
-				// Only report Hold status if it has changed (or is new)
-				if lastLogState[entry.Address] != entry.Flavor {
-					log.Println(logutil.Warn("Mail for %s is on hold. Skipping...", link.Address))
-					lastLogState[entry.Address] = entry.Flavor
-				}
-			}
-		}
+		pollEntry(cfg, entry, false)
 	}
 
 	// Clean up state for nodes that no longer have mail in the queue
@@ -301,6 +239,171 @@ func ScanAndPoll(cfg *config.Config) {
 			delete(lastAttemptTime, addr)
 		}
 	}
+}
+
+// pollEntry calls a queued node if it is due. force (a "call now" request)
+// skips the retry delay and calls even when the mail is on hold; a suspended,
+// busy or already connected node is never called.
+func pollEntry(cfg *config.Config, entry monitor.QueueEntry, force bool) {
+	// Check retry delay to prevent rapid looping on failures
+	if !force && !lastAttemptTime[entry.Address].IsZero() && time.Since(lastAttemptTime[entry.Address]) < time.Duration(cfg.RescanPeriod)*time.Second {
+		return
+	}
+
+	// Check if node is already active (e.g. incoming session)
+	if monitor.IsNodeActive(entry.Address) {
+		log.Println(logutil.Debug("Node %s is already active. Skipping.", entry.Address))
+		return
+	}
+
+	// Check busy status
+	target, err := ftn.ParseFidoAddress(entry.Address, 0)
+	var bsyPath string
+	var hldPath string
+	if err == nil {
+		bsyPath, _ = GetBusyFilePath(cfg, target)
+		hldPath, _ = GetHoldFilePath(cfg, target)
+
+		// Check if node is suspended (.hld flag)
+		if hldPath != "" {
+			if info, err := os.Stat(hldPath); err == nil {
+				if time.Since(info.ModTime()) < time.Duration(cfg.HoldTime)*time.Minute {
+					if lastLogState[entry.Address] != "Suspended" {
+						log.Println(logutil.Warn("Node %s is suspended until %s. Skipping.", entry.Address, info.ModTime().Add(time.Duration(cfg.HoldTime)*time.Minute).Format("15:04:05")))
+						lastLogState[entry.Address] = "Suspended"
+					}
+					return
+				}
+				// Expired, remove it
+				log.Println(logutil.Info("Suspension expired for %s. Removing flag.", entry.Address))
+				os.Remove(hldPath)
+				failureCounts[entry.Address] = 0
+			}
+		}
+
+		if bsyPath != "" {
+			if info, err := os.Stat(bsyPath); err == nil {
+				// Check if stale
+				if cfg.StaleBusyTimeout > 0 && time.Since(info.ModTime()) > time.Duration(cfg.StaleBusyTimeout)*time.Hour {
+					log.Println(logutil.Warn("Removing stale busy flag for %s (age: %s)", entry.Address, time.Since(info.ModTime()).Round(time.Minute)))
+					if err := os.Remove(bsyPath); err != nil {
+						log.Println(logutil.Error("Failed to remove stale busy flag: %v", err))
+						return
+					}
+				} else {
+					log.Println(logutil.Debug("Node %s is busy (locked). Skipping.", entry.Address))
+					return
+				}
+			}
+		}
+	}
+
+	// Determine if we should log lookup details to avoid spam on Hold nodes
+	shouldLog := true
+	if entry.Flavor == "Hold" && lastLogState[entry.Address] == entry.Flavor && !force {
+		shouldLog = false
+	}
+	link := findLink(cfg, entry.Address, shouldLog)
+	if link == nil {
+		if force {
+			log.Println(logutil.Warn("Cannot call %s: no host found in config, nodelist or DNS.", entry.Address))
+		}
+		return
+	}
+	if entry.Flavor == "Hold" && !force {
+		// Only report Hold status if it has changed (or is new)
+		if lastLogState[entry.Address] != entry.Flavor {
+			log.Println(logutil.Warn("Mail for %s is on hold. Skipping...", link.Address))
+			lastLogState[entry.Address] = entry.Flavor
+		}
+		return
+	}
+
+	if bsyPath != "" {
+		createBusyFile(bsyPath)
+	}
+
+	log.Println(logutil.Info("Found mail for %s. Initiating connection...", link.Address))
+	// Update state so we know the last seen state was not Hold
+	lastLogState[entry.Address] = entry.Flavor
+	lastAttemptTime[entry.Address] = time.Now()
+	if err := binkp.Dial(cfg, link); err != nil {
+		log.Println(logutil.Error("Failed to call %s: %v", link.Address, err))
+
+		// Handle failure counting
+		failureCounts[entry.Address]++
+		if failureCounts[entry.Address] >= cfg.MaxDialAttempts {
+			log.Println(logutil.Warn("Max dial attempts (%d) reached for %s. Suspending for %d minutes.", cfg.MaxDialAttempts, entry.Address, cfg.HoldTime))
+			CreateHoldFile(hldPath, fmt.Sprintf("%d failed calls; last: %v", failureCounts[entry.Address], err))
+			failureCounts[entry.Address] = 0
+		}
+	} else {
+		failureCounts[entry.Address] = 0
+	}
+	lastAttemptTime[entry.Address] = time.Now()
+
+	if bsyPath != "" {
+		os.Remove(bsyPath)
+	}
+}
+
+// callNow carries "call now" requests to the scheduler goroutine.
+var callNow = make(chan string, 8)
+
+// ErrSuspended is returned by CallNow for a suspended node.
+var ErrSuspended = errors.New("node is suspended")
+
+// CallNow asks the scheduler to call a node right away, skipping the retry
+// delay and calling even if its mail is on hold. A node with nothing queued
+// gets a crash poll first. A suspended node must be resumed first.
+func CallNow(cfg *config.Config, addr *ftn.FidoAddress) error {
+	if hld, err := GetHoldFilePath(cfg, addr); err == nil {
+		if info, err := os.Stat(hld); err == nil && time.Since(info.ModTime()) < time.Duration(cfg.HoldTime)*time.Minute {
+			return ErrSuspended
+		}
+	}
+	select {
+	case callNow <- addr.String():
+		return nil
+	default:
+		return errors.New("too many call requests pending")
+	}
+}
+
+// handleCallNow runs in the scheduler goroutine.
+func handleCallNow(cfg *config.Config, addr string) {
+	if monitor.IsMuted() {
+		log.Println(logutil.Warn("System is muted. Not calling %s.", addr))
+		return
+	}
+	find := func() (monitor.QueueEntry, bool) {
+		for _, e := range scanOutbound(cfg) {
+			if e.Address == addr {
+				return e, true
+			}
+		}
+		return monitor.QueueEntry{}, false
+	}
+	entry, ok := find()
+	if !ok {
+		target, err := ftn.ParseFidoAddress(addr, 0)
+		if err != nil {
+			return
+		}
+		pollPath, err := GetPollFilePath(cfg, target, "crash")
+		if err != nil {
+			log.Println(logutil.Error("Cannot create poll for %s: %v", addr, err))
+			return
+		}
+		if f, err := os.Create(pollPath); err == nil {
+			f.Close()
+		}
+		if entry, ok = find(); !ok {
+			return
+		}
+	}
+	log.Println(logutil.Info("Calling %s now (requested).", addr))
+	pollEntry(cfg, entry, true)
 }
 
 func scanOutbound(cfg *config.Config) []monitor.QueueEntry {
@@ -426,6 +529,8 @@ func scanOutbound(cfg *config.Config) []monitor.QueueEntry {
 	// Convert map to queue
 	for addr, data := range aggregatedData {
 		var isBusy, isSuspended bool
+		var suspendedUntil *time.Time
+		var suspendReason string
 		if target, err := ftn.ParseFidoAddress(addr, 0); err == nil {
 			if bsyPath, err := GetBusyFilePath(cfg, target); err == nil {
 				if _, err := os.Stat(bsyPath); err == nil {
@@ -433,20 +538,24 @@ func scanOutbound(cfg *config.Config) []monitor.QueueEntry {
 				}
 			}
 			if hldPath, err := GetHoldFilePath(cfg, target); err == nil {
-				if _, err := os.Stat(hldPath); err == nil {
+				if until, reason, ok := holdInfo(cfg, hldPath); ok {
 					isSuspended = true
+					suspendedUntil = &until
+					suspendReason = reason
 				}
 			}
 		}
 
 		queue = append(queue, monitor.QueueEntry{
-			Address:      addr,
-			Flavor:       data.flavor,
-			Files:        data.fileCount,
-			NetmailSize:  data.netmailSize,
-			EchomailSize: data.echomailSize,
-			IsBusy:       isBusy,
-			IsSuspended:  isSuspended,
+			Address:        addr,
+			Flavor:         data.flavor,
+			Files:          data.fileCount,
+			NetmailSize:    data.netmailSize,
+			EchomailSize:   data.echomailSize,
+			IsBusy:         isBusy,
+			IsSuspended:    isSuspended,
+			SuspendedUntil: suspendedUntil,
+			SuspendReason:  suspendReason,
 		})
 	}
 	monitor.Queue.Set(queue)
@@ -670,9 +779,27 @@ func GetNode(addr string) (*nodelist.Node, error) {
 	return nil, fmt.Errorf("node not found")
 }
 
-// CreateHoldFile creates a .hld file to suspend a node.
-func CreateHoldFile(path string) error {
-	return os.WriteFile(path, []byte("suspended"), 0644)
+// CreateHoldFile creates a .hld file to suspend a node. The reason is kept in
+// the file and shown on the dashboard.
+func CreateHoldFile(path, reason string) error {
+	if reason == "" {
+		reason = "suspended"
+	}
+	return os.WriteFile(path, []byte(reason), 0644)
+}
+
+// holdInfo returns when a node's suspension ends and why it was suspended.
+func holdInfo(cfg *config.Config, hldPath string) (until time.Time, reason string, ok bool) {
+	info, err := os.Stat(hldPath)
+	if err != nil {
+		return time.Time{}, "", false
+	}
+	data, _ := os.ReadFile(hldPath)
+	reason = strings.TrimSpace(string(data))
+	if len(reason) > 300 {
+		reason = reason[:300]
+	}
+	return info.ModTime().Add(time.Duration(cfg.HoldTime) * time.Minute), reason, true
 }
 
 // createBusyFile creates a .bsy file containing the current PID.
