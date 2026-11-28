@@ -792,3 +792,51 @@ func TestBusyPartialFileIsSkipped(t *testing.T) {
 	}
 	p.finish(done)
 }
+
+func TestCleanStalePartials(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.StalePartialTimeout = 72
+	old := time.Now().Add(-73 * time.Hour)
+	age := func(path string) string {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	stale := age(mkpart(t, cfg, "2:5020/2", true, "old.pkt", 10, "0", "old"))
+	fresh := mkpart(t, cfg, "2:5020/2", true, "new.pkt", 10, "0", "new")
+	busy := age(mkpart(t, cfg, "2:5020/3", true, "busy.pkt", 10, "0", "busy"))
+	lonely := age(mkpart(t, cfg, "2:5020/4", false, "gone.pkt", 10, "0", "gone"))
+	legacy := age(mkfile(t, filepath.Join(cfg.TempInbound, "legacy.pkt"), "v1 layout"))
+
+	claimTemp(busy, "a session")
+	defer releaseTemp(busy)
+
+	if n := CleanStalePartials(cfg); n != 3 {
+		t.Errorf("removed %d files, want 3", n)
+	}
+	for _, f := range []string{stale, lonely, legacy} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Errorf("%s not removed", f)
+		}
+	}
+	for _, f := range []string{fresh, busy} {
+		if _, err := os.Stat(f); err != nil {
+			t.Errorf("%s removed: %v", f, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(lonely)); !os.IsNotExist(err) {
+		t.Error("empty node directory not removed")
+	}
+	if _, err := os.Stat(cfg.TempInbound); err != nil {
+		t.Error("temp_inbound itself removed")
+	}
+
+	// A negative timeout keeps everything.
+	cfg.StalePartialTimeout = -1
+	age(fresh)
+	if n := CleanStalePartials(cfg); n != 0 {
+		t.Errorf("removed %d files with cleanup disabled", n)
+	}
+}

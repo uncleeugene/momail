@@ -102,6 +102,11 @@ hold_time: 60
 # Age (in hours) after which a stale .bsy (busy) lock file is automatically removed.
 stale_busy_timeout: 24
 
+# Age (in hours) after which a partial file left in temp_inbound by an
+# interrupted transfer is removed. Until then the sender can resume it.
+# A negative value keeps partial files forever.
+stale_partial_timeout: 72
+
 # -----------------------------------------------------------------------------
 # Directories
 # -----------------------------------------------------------------------------

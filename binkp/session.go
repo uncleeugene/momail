@@ -1061,6 +1061,56 @@ func releaseTemp(path string) {
 	tempInUse.Delete(path)
 }
 
+// CleanStalePartials removes partial files in TempInbound that have not been
+// written to for longer than StalePartialTimeout, and node directories left
+// empty. Files a session is receiving are never touched. It returns the
+// number of files removed.
+func CleanStalePartials(cfg *config.Config) int {
+	if cfg.StalePartialTimeout < 0 || cfg.TempInbound == "" {
+		return 0
+	}
+	maxAge := time.Duration(cfg.StalePartialTimeout) * time.Hour
+	removed := 0
+
+	var clean func(dir string, top bool)
+	clean = func(dir string, top bool) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			path := filepath.Join(dir, e.Name())
+			if e.IsDir() {
+				if top { // node directories are one level deep
+					clean(path, false)
+				}
+				continue
+			}
+			info, err := e.Info()
+			if err != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) < maxAge {
+				continue
+			}
+			// Claim it like a session would, so no session can start
+			// resuming it while we remove it.
+			if !claimTemp(path, "cleanup") {
+				continue
+			}
+			if err := os.Remove(path); err == nil {
+				log.Println(logutil.Info("Removed stale partial file %s (last written %s).", path, info.ModTime().Format("2006-01-02 15:04")))
+				removed++
+			} else {
+				log.Println(logutil.Warn("Failed to remove stale partial file %s: %v", path, err))
+			}
+			releaseTemp(path)
+		}
+		if !top {
+			os.Remove(dir) // only succeeds if the directory is now empty
+		}
+	}
+	clean(cfg.TempInbound, true)
+	return removed
+}
+
 func (s *Session) releaseTemp() {
 	if s.recvTmpPath != "" {
 		releaseTemp(s.recvTmpPath)

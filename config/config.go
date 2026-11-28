@@ -112,6 +112,11 @@ type Config struct {
 	// StaleBusyTimeout is the age in hours after which a busy flag is considered stale and removed (default: 24).
 	StaleBusyTimeout int `yaml:"stale_busy_timeout"`
 
+	// StalePartialTimeout is the age in hours after which a partial file left
+	// in TempInbound by an interrupted transfer is removed (default: 72).
+	// A negative value keeps partial files forever.
+	StalePartialTimeout int `yaml:"stale_partial_timeout"`
+
 	// Directory for insecure incoming files (unprotected sessions)
 	InsecureInbound string `yaml:"insecure_inbound"`
 
@@ -195,6 +200,10 @@ func Load(path string) (*Config, error) {
 
 	if cfg.StaleBusyTimeout == 0 {
 		cfg.StaleBusyTimeout = 24
+	}
+
+	if cfg.StalePartialTimeout == 0 {
+		cfg.StalePartialTimeout = 72
 	}
 
 	if cfg.LogMaxSize < 0 {
