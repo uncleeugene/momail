@@ -178,6 +178,7 @@ links:
 # Triggers (File Events)
 # -----------------------------------------------------------------------------
 # Execute commands when specific files are received.
+# Masks ignore case: "*.mo?" matches both 0000ffff.mo0 and 0000FFFF.MO0.
 
 triggers:
   # Example: Create a semaphore file for a tosser (like HPT) when a packet arrives.

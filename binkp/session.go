@@ -1233,11 +1233,17 @@ func isBundleExt(ext string) bool {
 	return false
 }
 
+// matchTriggerMask reports whether filename matches mask, ignoring case: FTN
+// mailers send the same kinds of files as both 0000FFFF.MO0 and 0000ffff.mo0.
+func matchTriggerMask(mask, filename string) (bool, error) {
+	return filepath.Match(strings.ToLower(mask), strings.ToLower(filename))
+}
+
 func (s *Session) executeTriggers(path string) {
 	filename := filepath.Base(path)
 	for _, t := range s.config.Triggers {
 		for _, mask := range t.Masks {
-			matched, err := filepath.Match(mask, filename)
+			matched, err := matchTriggerMask(mask, filename)
 			if err != nil {
 				log.Println(logutil.Error("Error matching trigger mask '%s': %v\n", mask, err))
 				continue
