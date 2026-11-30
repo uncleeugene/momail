@@ -1004,3 +1004,35 @@ func TestFailedSessionReasonReachesMonitor(t *testing.T) {
 		t.Fatalf("monitor history: %+v", items)
 	}
 }
+
+func TestTriggerMaskIgnoresCase(t *testing.T) {
+	cases := []struct {
+		mask, name string
+		want       bool
+	}{
+		{"*.mo?", "0000FFFF.MO0", true},
+		{"*.mo?", "0000ffff.mo0", true},
+		{"*.MO?", "0000ffff.mo1", true},
+		{"*.tic", "ABCD1234.TIC", true},
+		{"*.pkt", "0000ffff.mo0", false},
+	}
+	for _, c := range cases {
+		got, err := matchTriggerMask(c.mask, c.name)
+		if err != nil {
+			t.Fatalf("matchTriggerMask(%q, %q): %v", c.mask, c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("matchTriggerMask(%q, %q) = %v, want %v", c.mask, c.name, got, c.want)
+		}
+	}
+}
+
+func TestUppercaseBundleQueuesLowercaseTrigger(t *testing.T) {
+	s := &Session{config: &config.Config{Triggers: []config.Trigger{
+		{Masks: []string{"*.mo?"}, Command: "toss {file}", RunAfterSession: true},
+	}}}
+	s.executeTriggers("/inbound/0000FFFF.MO0")
+	if len(s.pendingCommands) != 1 || s.pendingCommands[0] != "toss /inbound/0000FFFF.MO0" {
+		t.Fatalf("pendingCommands = %q, want the bundle's toss command", s.pendingCommands)
+	}
+}
