@@ -31,6 +31,19 @@ type Trigger struct {
 	RunAfterSession bool     `yaml:"run_after_session"`
 }
 
+// Semaphore runs a command when a file appears: another program creates
+// the file to ask for the command (an editor asking for its mail to be
+// scanned and sent, say). momail removes the file, then runs the command.
+type Semaphore struct {
+	// Path is the semaphore file.
+	Path string `yaml:"path"`
+	// Command is the shell command to run.
+	Command string `yaml:"command"`
+	// Keep leaves the file in place and runs the command when its time
+	// changes instead, for a semaphore that other programs watch too.
+	Keep bool `yaml:"keep"`
+}
+
 // ScheduledTask defines a command to be run on a schedule.
 type ScheduledTask struct {
 	// CronSpec is a cron-style specification for when to run the command.
@@ -155,6 +168,9 @@ type Config struct {
 	// Tasks holds scheduled commands to run.
 	Tasks []ScheduledTask `yaml:"tasks"`
 
+	// Semaphores holds commands to run when a file appears.
+	Semaphores []Semaphore `yaml:"semaphores"`
+
 	// ParsedAddress is the parsed version of the Address field.
 	// It is not loaded from yaml directly.
 	ParsedAddress *ftn.FidoAddress `yaml:"-"`
@@ -235,6 +251,12 @@ func Load(path string) (*Config, error) {
 
 	if cfg.LogMaxSize < 0 {
 		cfg.LogMaxSize = 0
+	}
+
+	for i, s := range cfg.Semaphores {
+		if s.Path == "" || s.Command == "" {
+			return nil, fmt.Errorf("semaphore %d needs both 'path' and 'command'", i+1)
+		}
 	}
 
 	// The primary address for the mailer must contain a zone.
