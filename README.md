@@ -28,6 +28,7 @@ MoMail is a fresh take on the classic FTN mailer, designed for the modern age. B
 *   **Automation & Scripting:**
     *   **Cron Scheduler:** Built-in cron-like scheduler to run maintenance scripts or polls.
     *   **File Triggers:** Execute external commands automatically when specific files (like `*.pkt` or `*.tic`) are received.
+    *   **Semaphores:** Run a command when another program creates a file, as BinkleyTerm-style mailers did. An editor such as moread asks for its mail to be scanned and sent this way, and it goes out at once.
 *   **Observability:**
     *   **Web Dashboard:** A beautiful, real-time web interface to monitor active sessions, traffic, and queues.
     *   **Live Logs:** WebSocket-based log streaming directly to your browser.
@@ -145,7 +146,7 @@ docker run -d \
 
 MoMail is designed to be cross-platform and runs on Linux, macOS, and Windows.
 
-However, when defining `command` for `triggers` or `tasks` in your `config.yaml`, be aware that these commands are executed by the operating system's default shell.
+However, when defining `command` for `triggers`, `tasks` or `semaphores` in your `config.yaml`, be aware that these commands are executed by the operating system's default shell.
 
 *   On **Linux/macOS** and other Unix-like systems, commands are executed via `sh -c "..."`.
 *   On **Windows**, commands are executed via `cmd /C "..."`.

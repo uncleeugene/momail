@@ -204,3 +204,23 @@ tasks:
   # Example: Run an external script daily
   # - cron_spec: "@daily"
   #   command: "/path/to/maintenance_script.sh"
+
+# -----------------------------------------------------------------------------
+# Semaphores
+# -----------------------------------------------------------------------------
+# Run a command when another program creates a file: the old semaphore way
+# of asking a mailer to do something. momail removes the file, then runs
+# the command. A semaphore raised while the command runs makes it run once
+# more afterwards (any number of them: once). One found at start-up (raised
+# while momail was down) runs at once. Files are noticed through file system
+# events and, in case those do not arrive (some network and container
+# mounts), by looking every few seconds.
+#
+# keep: true leaves the file in place and runs the command whenever the
+# file's time changes, for a semaphore other programs watch too.
+
+# semaphores:
+  # Example: the moread editor asks for its mail to be sent (flags.poke in
+  # moread.yaml): when you log out, press Toss, or save a message.
+  # - path: "./run/flags/moread.poke"
+  #   command: "motoss -c ./run/config/motoss.yaml toss scan"
