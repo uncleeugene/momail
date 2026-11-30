@@ -44,7 +44,7 @@ MoMail is a fresh take on the classic FTN mailer, designed for the modern age. B
 
 ### Prerequisites
 
-*   Go 1.23 or higher (if building from source)
+*   Go 1.25.6 or higher (if building from source)
 *   A valid FidoNet address and uplink.
 
 ### Installation
