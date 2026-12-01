@@ -128,8 +128,9 @@ The dashboard allows you to:
     *   Each node can be expanded to list the files queued for it.
     *   Flavors and suspensions can be changed.
     *   Suspended nodes show why and until when.
+*   **Run jobs:** the tosser and the `jobs` from the config, each with its state (running, queued), its last run (done or failed, why it ran, what a toss stored and sent, and the command's last lines of output) and a *Run* button. A toast tells you how a run you started ended.
 *   **Review your links:** the last success and last failure of every link in the config, and whether its sessions are secure.
-*   **Keep an eye on the system:** files waiting in inbound (a warning when the tosser seems to be stopped), partial transfers kept for resume (they can be deleted), disk space and nodelist age. Problems also show as a banner at the top.
+*   **Keep an eye on the system:** files waiting in inbound (a warning when the tosser seems to be stopped), partial transfers kept for resume (they can be deleted), disk space and nodelist age. Problems also show as a banner at the top; × closes one until the page is reloaded (it comes back sooner if it gets worse).
 *   **Read traffic charts:** bytes and sessions per day for the last 7, 30 or 90 days, with a table view.
 *   **Follow the live log:** pause it, filter by level, search, and download it.
 *   **Control the mailer:** rescan, mute, reload the configuration. Dark mode follows the system and can be switched.

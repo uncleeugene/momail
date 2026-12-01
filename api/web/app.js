@@ -286,6 +286,7 @@ function onStatus(s) {
     renderQueue();
     renderActive();
     renderRecent();
+    renderJobs();
     // Keep other open views fresh when sessions end or the queue changes.
     const key = (st) => st ? JSON.stringify([st.recent_sessions && st.recent_sessions[0] && st.recent_sessions[0].id, st.outbound_queue]) : '';
     if (key(prev) !== key(s)) {
@@ -495,6 +496,97 @@ async function showNodeInfo(addr) {
     dialog('Node ' + addr, body, [{ label: 'Close', value: '', cls: 'btn-primary' }]);
 }
 
+// --- Jobs --------------------------------------------------------------------
+
+// Jobs run from this page: name -> when Run was pressed. When such a job's
+// run (started after that) ends, a toast says how.
+const jobsAsked = new Map();
+let lastJobsKey = '';
+
+function jobSummary(run) {
+    const s = run.summary;
+    if (!s) return '';
+    const parts = [];
+    if (s.packets) parts.push(s.packets + (s.packets === 1 ? ' packet' : ' packets'));
+    parts.push(s.stored + ' stored');
+    if (s.exported) parts.push(s.exported + ' sent');
+    if (s.bad) parts.push(s.bad + ' bad');
+    if (s.dupes) parts.push(s.dupes + (s.dupes === 1 ? ' dupe' : ' dupes'));
+    return parts.join(', ');
+}
+
+function jobLastCell(name, run) {
+    if (!run) return el('span', { class: 'muted', text: 'Not run yet' });
+    const when = fmtTime(run.started) + (run.reason ? ' · ' + run.reason : '');
+    const outputBtn = run.output ? el('button', { class: 'linklike detail', type: 'button', text: 'Output', onclick: () => showJobOutput(name, run) }) : null;
+    if (run.ok) {
+        const sum = jobSummary(run);
+        return el('span', {}, badge('Done', 'green'), el('span', { class: 'detail', text: when + (sum ? ' · ' + sum : '') }), outputBtn);
+    }
+    const problem = run.error || (run.exit_code ? 'exit status ' + run.exit_code : 'failed');
+    return el('span', {}, badge('Failed', 'red'), el('span', { class: 'detail bad', text: problem }), el('span', { class: 'detail', text: when }), outputBtn);
+}
+
+function showJobOutput(name, run) {
+    dialog(name + ': output of the run at ' + fmtTime(run.started),
+        el('pre', { class: 'job-output', text: run.output }),
+        [{ label: 'Close', value: '', cls: 'btn-primary' }]);
+}
+
+function renderJobs() {
+    const jobs = (status && status.jobs) || {};
+    const names = Object.keys(jobs).sort((a, b) => a === 'toss' ? -1 : b === 'toss' ? 1 : a.localeCompare(b));
+    $('jobs-card').hidden = names.length === 0;
+
+    // Tell about runs asked for here that have now ended.
+    for (const [name, asked] of jobsAsked) {
+        const j = jobs[name];
+        if (!j) { jobsAsked.delete(name); continue; }
+        const last = j.last;
+        if (!j.running && !j.pending && last && isSet(last.finished) && new Date(last.started) >= asked) {
+            jobsAsked.delete(name);
+            if (last.ok) toast(name + ': done' + (jobSummary(last) ? ' (' + jobSummary(last) + ')' : ''), 'ok');
+            else toast(name + ' failed: ' + (last.error || 'exit ' + last.exit_code), 'error');
+        }
+    }
+
+    const key = JSON.stringify([jobs, status && status.muted]);
+    if (key === lastJobsKey) return;
+    lastJobsKey = key;
+    const rows = names.map((name) => {
+        const j = jobs[name];
+        let state;
+        if (j.running) {
+            state = el('span', {}, badge('Running', 'blue'),
+                el('span', { class: 'detail', 'data-since': j.running.started, text: fmtDuration(Date.now() - new Date(j.running.started)) }),
+                j.pending ? el('span', { class: 'detail', text: 'and once more after' }) : null);
+        } else if (j.pending) {
+            state = badge('Queued', 'yellow');
+        } else {
+            state = el('span', { class: 'muted', text: 'Idle' });
+        }
+        return el('tr', {},
+            el('td', {}, el('strong', { text: name }), j.after_session ? el('span', { class: 'detail', text: 'also after sessions' }) : null),
+            el('td', {}, el('span', { class: 'filename', text: j.command || '–' })),
+            el('td', {}, state),
+            el('td', {}, jobLastCell(name, j.last)),
+            el('td', {}, el('div', { class: 'actions' },
+                el('button', {
+                    class: 'btn btn-primary btn-small', type: 'button', text: j.running ? 'Run again' : 'Run',
+                    title: j.running ? 'Run it once more when this run ends' : 'Run this job now',
+                    onclick: () => runJob(name),
+                }))),
+        );
+    });
+    setRows(document.querySelector('#jobs-table tbody'), rows, 5, 'No jobs');
+}
+
+async function runJob(name) {
+    const asked = new Date(Date.now() - 1000); // the server's clock may lag a little
+    const r = await act(api('/api/control', { method: 'POST', body: { action: 'run', job: name } }));
+    if (r) jobsAsked.set(name, asked);
+}
+
 // --- Sessions on the overview ---------------------------------------------
 
 function resultCell(s) {
@@ -631,19 +723,34 @@ async function loadLinks() {
 /* ======================================================================= */
 
 let health = null;
+// Banners closed on this page, by check and level: they stay closed until
+// the page is reloaded, unless the check gets worse (a warning becomes a
+// problem) or clears and comes back.
+const healthClosed = new Set();
 
 async function loadHealth() {
     try { health = await api('/api/health'); } catch (e) { return; }
+    renderHealth();
+    if (currentTab === 'files') renderFiles();
+}
+
+function renderHealth() {
     const banner = $('health-banner');
     clear(banner);
     const issues = health.checks.filter((c) => c.level !== 'ok');
-    for (const c of issues) {
+    const showing = new Set(issues.map((c) => c.id + ':' + c.level));
+    for (const k of healthClosed) if (!showing.has(k)) healthClosed.delete(k);
+    const open = issues.filter((c) => !healthClosed.has(c.id + ':' + c.level));
+    for (const c of open) {
         banner.appendChild(el('div', { class: 'health-item ' + c.level, role: c.level === 'error' ? 'alert' : null },
             el('span', { class: 'icon', 'aria-hidden': 'true', text: c.level === 'error' ? '✖' : '⚠' }),
-            el('div', {}, el('strong', { text: (c.level === 'error' ? 'Problem: ' : 'Warning: ') + c.title }), c.detail)));
+            el('div', { class: 'health-text' }, el('strong', { text: (c.level === 'error' ? 'Problem: ' : 'Warning: ') + c.title }), c.detail),
+            el('button', {
+                class: 'health-close', type: 'button', text: '×', title: 'Close (until the page is reloaded)', 'aria-label': 'Close',
+                onclick: () => { healthClosed.add(c.id + ':' + c.level); renderHealth(); },
+            })));
     }
-    banner.hidden = issues.length === 0;
-    if (currentTab === 'files') renderFiles();
+    banner.hidden = open.length === 0;
 }
 
 function renderFiles() {
