@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -60,8 +61,7 @@ func main() {
 			&cli.StringFlag{
 				Name:    "config",
 				Aliases: []string{"c"},
-				Value:   "config.yaml",
-				Usage:   "Load configuration from `FILE`",
+				Usage:   "Load configuration from `FILE` (default: $MOMAIL_CONFIG, $FTN_CONFIG, ./config.yaml, ~/.config/ftn/node.yaml, /etc/ftn/node.yaml)",
 			},
 			&cli.StringFlag{
 				Name:    "poll",
@@ -100,6 +100,13 @@ func main() {
 			}
 
 			cfgPath := c.String("config")
+			if !c.IsSet("config") {
+				p, err := config.Find()
+				if err != nil {
+					return err
+				}
+				cfgPath = p
+			}
 			cfg, err := config.Load(cfgPath)
 			if err != nil {
 				return err
@@ -230,6 +237,7 @@ func runDaemon(c *cli.Context, cfg *config.Config, cfgPath string) error {
 	// Main lifecycle loop
 	for {
 		log.Println(logutil.Success("momail v%s starting up...", cfg.Version))
+		log.Println(logutil.Info("-> Configuration: %s", cfgPath))
 		log.Println(logutil.Info("-> Node Address: %s", cfg.ParsedAddress.String()))
 		log.Println(logutil.Info("-> Outbound Dir: %s", cfg.Outbound))
 
@@ -343,6 +351,10 @@ func watchConfig(ctx context.Context, wg *sync.WaitGroup, path string, reloadCha
 	}
 
 	log.Println(logutil.Debug("ConfigWatcher: Watching %s for changes...", absPath))
+	// What momail reads from the file: in a node configuration only its
+	// part, so that changes to the others (motoss's areafix) do not
+	// restart the mailer.
+	last, _ := config.Projection(absPath)
 
 	for {
 		select {
@@ -355,6 +367,13 @@ func watchConfig(ctx context.Context, wg *sync.WaitGroup, path string, reloadCha
 			// We only care about writes to our specific config file.
 			// Editors often use Rename/Create for atomic saves, so we watch for those too.
 			if eventAbsPath == absPath && (event.Has(fsnotify.Write) || event.Has(fsnotify.Create) || event.Has(fsnotify.Rename)) {
+				if now, err := config.Projection(absPath); err == nil {
+					if bytes.Equal(now, last) {
+						log.Println(logutil.Debug("ConfigWatcher: the file changed, but not momail's settings."))
+						continue
+					}
+					last = now
+				}
 				log.Println(logutil.Debug("ConfigWatcher: Config file change detected."))
 				// Debounce: non-blocking send
 				select {

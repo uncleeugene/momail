@@ -203,6 +203,11 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("could not read config file %s: %w", path, err)
 	}
+	if IsNode(f) {
+		if f, err = FromNode(f, path); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
 
 	var cfg Config
 	dec := yaml.NewDecoder(bytes.NewReader(f))
