@@ -21,6 +21,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"uncleeugene.kz/momail/config"
 	"uncleeugene.kz/momail/logutil"
+	"uncleeugene.kz/momail/tosser"
 )
 
 // PollInterval is how often semaphores are looked at besides events.
@@ -162,6 +163,12 @@ func (w *watched) check() {
 		w.lastMod = fi.ModTime()
 	} else if err := os.Remove(w.abs); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Println(logutil.Error("Semaphore %s: cannot remove it (%v); not running its command", w.sem.Path, err))
+		return
+	}
+	if w.sem.Toss {
+		if err := tosser.Request("semaphore " + w.sem.Path); err != nil {
+			log.Println(logutil.Error("Semaphore %s: %v", w.sem.Path, err))
+		}
 		return
 	}
 	log.Println(logutil.Info("Semaphore %s: running '%s'", w.sem.Path, w.sem.Command))

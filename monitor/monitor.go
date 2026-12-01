@@ -68,6 +68,8 @@ type AppStatus struct {
 	// Nodes holds per-node results, keyed by address, for the nodes in the
 	// queue and the configured links.
 	Nodes map[string]NodeStat `json:"nodes"`
+	// Tosser is the tosser's state, if one is configured.
+	Tosser TosserStatus `json:"tosser"`
 }
 
 // recentInStatus is how many finished sessions /api/status carries.
@@ -166,9 +168,13 @@ func SetNextScan(t time.Time) {
 // RegisterSession adds or updates a session in the monitor.
 func RegisterSession(id string, info SessionInfo) {
 	mu.Lock()
+	_, known := sessions[id]
 	sessions[id] = info
 	mu.Unlock()
 	notify()
+	if !known {
+		Publish(EventSessionStarted, info)
+	}
 }
 
 // UnregisterSession removes a finished session and records it in the history.
@@ -180,7 +186,11 @@ func UnregisterSession(id string) {
 	}
 	mu.Unlock()
 	if ok {
+		if s.EndTime.IsZero() {
+			s.EndTime = time.Now()
+		}
 		recordHistory(s)
+		Publish(EventSessionEnded, s)
 	}
 }
 
@@ -188,7 +198,7 @@ func UnregisterSession(id string) {
 // started (connection refused, timeout, ...), so it shows up in the history
 // and in the node's results like a failed session.
 func RecordDialFailure(remote string, started time.Time, err error) {
-	recordHistory(SessionInfo{
+	s := SessionInfo{
 		ID:        fmt.Sprintf("dial-%s-%d", remote, started.UnixNano()),
 		Remote:    remote,
 		Direction: "OUT",
@@ -196,7 +206,10 @@ func RecordDialFailure(remote string, started time.Time, err error) {
 		StartedAt: started,
 		EndTime:   time.Now(),
 		Error:     err.Error(),
-	})
+	}
+	recordHistory(s)
+	// A call that failed before its session started ends here.
+	Publish(EventSessionEnded, s)
 }
 
 // HasActiveSessions checks if there are any active sessions.
@@ -276,5 +289,6 @@ func GetStatus() AppStatus {
 	mu.RUnlock()
 
 	status.Nodes = nodeStatsFor(queueCopy)
+	status.Tosser = tosserStatus()
 	return status
 }

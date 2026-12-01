@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"uncleeugene.kz/momail/ftn"
 	"uncleeugene.kz/momail/logstream"
 	"uncleeugene.kz/momail/monitor"
+	"uncleeugene.kz/momail/tosser"
 )
 
 func testConfig(t *testing.T, token string) *config.Config {
@@ -287,5 +289,77 @@ func TestLiveStreams(t *testing.T) {
 	l.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, data, err := l.ReadMessage(); err != nil || !strings.Contains(string(data), "backlog line") {
 		t.Fatalf("log backlog: %v %q", err, data)
+	}
+}
+
+func TestStreamAndToss(t *testing.T) {
+	cfg := testConfig(t, "s3cret")
+	srv := httptest.NewServer(NewHandler(cfg, nil))
+	defer srv.Close()
+
+	// The token is needed, as for the rest of the API.
+	resp, err := http.Get(srv.URL + "/api/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("stream without token: %d", resp.StatusCode)
+	}
+
+	// A program (no Origin header) follows the stream with the token.
+	r, _ := http.NewRequest("GET", srv.URL+"/api/stream", nil)
+	r.Header.Set("Authorization", "Bearer s3cret")
+	resp, err = http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("content type %q", ct)
+	}
+	lines := make(chan string, 20)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	monitor.Publish(monitor.EventSessionEnded, monitor.SessionInfo{Remote: "2:5083/444", FilesReceived: 2})
+	var event, data string
+	for event == "" || data == "" {
+		select {
+		case l := <-lines:
+			if strings.HasPrefix(l, "event: ") {
+				event = strings.TrimPrefix(l, "event: ")
+			}
+			if strings.HasPrefix(l, "data: ") {
+				data = strings.TrimPrefix(l, "data: ")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no event")
+		}
+	}
+	if event != "session_ended" || !strings.Contains(data, `"remote":"2:5083/444"`) || !strings.Contains(data, `"files_received":2`) {
+		t.Errorf("event %q data %s", event, data)
+	}
+
+	// Asking for a toss without a tosser.
+	tosser.Start(cfg)()
+	w := do(t, NewHandler(cfg, nil), req{method: "POST", path: "/api/control", ctype: "application/json",
+		body: `{"action":"toss"}`, auth: "Bearer s3cret"})
+	if w.Code != http.StatusConflict {
+		t.Errorf("toss without a tosser: %d %s", w.Code, w.Body)
+	}
+	// With one.
+	cfg.Tosser = &config.Tosser{Command: "true"}
+	stop := tosser.Start(cfg)
+	defer stop()
+	w = do(t, NewHandler(cfg, nil), req{method: "POST", path: "/api/control", ctype: "application/json",
+		body: `{"action":"toss"}`, auth: "Bearer s3cret"})
+	if w.Code != http.StatusOK {
+		t.Errorf("toss: %d %s", w.Code, w.Body)
 	}
 }
