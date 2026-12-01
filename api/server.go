@@ -25,6 +25,7 @@ import (
 	"uncleeugene.kz/momail/logutil"
 	"uncleeugene.kz/momail/monitor"
 	"uncleeugene.kz/momail/scheduler"
+	"uncleeugene.kz/momail/tosser"
 )
 
 //go:embed web
@@ -105,6 +106,7 @@ func NewHandler(cfg *config.Config, reloadFunc func()) http.Handler {
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) { handleHealth(w, r, cfg) })
 	mux.HandleFunc("/api/partials", func(w http.ResponseWriter, r *http.Request) { handlePartials(w, r, cfg) })
 	mux.HandleFunc("/api/events", handleEvents)
+	mux.HandleFunc("/api/stream", handleStream)
 	mux.HandleFunc("/api/logstream", logstream.ServeWs)
 
 	return securityHeaders(hostCheck(cfg, sameOrigin(authMiddleware(cfg, mux))))
@@ -578,6 +580,12 @@ func handleControl(w http.ResponseWriter, r *http.Request, cfg *config.Config, r
 		log.Println(logutil.Warn("Poll (%s) for %s queued via API", flavor, target))
 		scheduler.TriggerScan("poll queued via API")
 		writeOK(w, fmt.Sprintf("Poll queued for %s", target))
+	case "toss":
+		if err := tosser.Request("API"); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeOK(w, "Toss requested")
 	case "run_task":
 		if reqBody.Command == "" {
 			writeError(w, http.StatusBadRequest, "command is required for run_task")

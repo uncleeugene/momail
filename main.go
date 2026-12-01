@@ -25,6 +25,7 @@ import (
 	"uncleeugene.kz/momail/monitor"
 	"uncleeugene.kz/momail/scheduler"
 	"uncleeugene.kz/momail/semaphore"
+	"uncleeugene.kz/momail/tosser"
 
 	"github.com/urfave/cli/v2"
 )
@@ -244,6 +245,7 @@ func runDaemon(c *cli.Context, cfg *config.Config, cfgPath string) error {
 		schedulerShutdown := scheduler.Start(cfg, isFirstRun)
 		isFirstRun = false
 		cronShutdown := cron.Start(cfg)
+		tosserShutdown := tosser.Start(cfg)
 		semaphoreShutdown := semaphore.Start(cfg)
 
 		reloadConfig := func() {
@@ -272,6 +274,7 @@ func runDaemon(c *cli.Context, cfg *config.Config, cfgPath string) error {
 			schedulerShutdown()
 			cronShutdown()
 			semaphoreShutdown()
+			tosserShutdown()
 			serviceCancel() // This will stop the binkp server
 
 			// Reload config
@@ -305,6 +308,7 @@ func runDaemon(c *cli.Context, cfg *config.Config, cfgPath string) error {
 			schedulerShutdown()
 			cronShutdown()
 			semaphoreShutdown()
+			tosserShutdown()
 			serviceCancel()
 			goto end
 		}

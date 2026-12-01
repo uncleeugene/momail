@@ -39,6 +39,8 @@ type Semaphore struct {
 	Path string `yaml:"path"`
 	// Command is the shell command to run.
 	Command string `yaml:"command"`
+	// Toss runs the tosser (see Tosser) instead of a command.
+	Toss bool `yaml:"toss"`
 	// Keep leaves the file in place and runs the command when its time
 	// changes instead, for a semaphore that other programs watch too.
 	Keep bool `yaml:"keep"`
@@ -50,6 +52,19 @@ type ScheduledTask struct {
 	CronSpec string `yaml:"cron_spec"`
 	// Command is the shell command to execute.
 	Command string `yaml:"command"`
+	// Toss runs the tosser (see Tosser) instead of a command.
+	Toss bool `yaml:"toss"`
+}
+
+// Tosser is the program that processes mail, run as one job: after
+// sessions that brought files, and when a semaphore, a task or the API asks
+// for it. Requests while it runs make it run once more afterwards.
+type Tosser struct {
+	// Command runs the tosser. With motoss, give --json: momail then knows
+	// what each run did ("motoss toss --json -c motoss.yaml scan").
+	Command string `yaml:"command"`
+	// AfterSession runs it after every session that received files.
+	AfterSession bool `yaml:"after_session"`
 }
 
 // Config holds the application's configuration.
@@ -171,6 +186,9 @@ type Config struct {
 	// Semaphores holds commands to run when a file appears.
 	Semaphores []Semaphore `yaml:"semaphores"`
 
+	// Tosser runs the tosser as one job (optional).
+	Tosser *Tosser `yaml:"tosser"`
+
 	// ParsedAddress is the parsed version of the Address field.
 	// It is not loaded from yaml directly.
 	ParsedAddress *ftn.FidoAddress `yaml:"-"`
@@ -253,9 +271,26 @@ func Load(path string) (*Config, error) {
 		cfg.LogMaxSize = 0
 	}
 
+	tosser := cfg.Tosser != nil && cfg.Tosser.Command != ""
+	if cfg.Tosser != nil && cfg.Tosser.Command == "" {
+		return nil, fmt.Errorf("tosser needs a 'command'")
+	}
 	for i, s := range cfg.Semaphores {
-		if s.Path == "" || s.Command == "" {
-			return nil, fmt.Errorf("semaphore %d needs both 'path' and 'command'", i+1)
+		switch {
+		case s.Path == "":
+			return nil, fmt.Errorf("semaphore %d needs a 'path'", i+1)
+		case (s.Command == "") == !s.Toss:
+			return nil, fmt.Errorf("semaphore %d needs either 'command' or 'toss: true'", i+1)
+		case s.Toss && !tosser:
+			return nil, fmt.Errorf("semaphore %d has 'toss: true' but no tosser is configured", i+1)
+		}
+	}
+	for i, t := range cfg.Tasks {
+		switch {
+		case (t.Command == "") == !t.Toss:
+			return nil, fmt.Errorf("task %d needs either 'command' or 'toss: true'", i+1)
+		case t.Toss && !tosser:
+			return nil, fmt.Errorf("task %d has 'toss: true' but no tosser is configured", i+1)
 		}
 	}
 

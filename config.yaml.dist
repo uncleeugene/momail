@@ -205,6 +205,11 @@ tasks:
   # - cron_spec: "@daily"
   #   command: "/path/to/maintenance_script.sh"
 
+  # Example: run the tosser (see tosser below) every half hour, in case
+  # mail came in another way.
+  # - cron_spec: "@every 30m"
+  #   toss: true
+
 # -----------------------------------------------------------------------------
 # Semaphores
 # -----------------------------------------------------------------------------
@@ -221,6 +226,25 @@ tasks:
 
 # semaphores:
   # Example: the moread editor asks for its mail to be sent (flags.poke in
-  # moread.yaml): when you log out, press Toss, or save a message.
+  # moread.yaml): when you log out, press Toss, or save a message. With a
+  # tosser configured (below), "toss: true" runs it as one job, instead of
+  # a command of its own.
   # - path: "./run/flags/moread.poke"
-  #   command: "motoss -c ./run/config/motoss.yaml toss scan"
+  #   toss: true
+
+# -----------------------------------------------------------------------------
+# Tosser
+# -----------------------------------------------------------------------------
+# The program that processes mail, run by momail as one job: after sessions
+# that brought files (after_session), and when a semaphore or a task says
+# "toss: true", or the API asks (action "toss"). Requests while it runs make
+# it run once more afterwards, however many there are. Each run is shown in
+# /api/status and announced on /api/stream, so an editor can show what it
+# did. With motoss, give --json: momail then reads its report (messages
+# stored per area, exported, packets set aside, busy links).
+#
+# With after_session, the "*.pkt" triggers above are no longer needed.
+
+# tosser:
+#   command: "motoss toss --json -c ./run/config/motoss.yaml scan"
+#   after_session: true

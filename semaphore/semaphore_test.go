@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"uncleeugene.kz/momail/config"
+	"uncleeugene.kz/momail/tosser"
 )
 
 func init() {
@@ -165,4 +166,42 @@ func TestEvents(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	raise(t, flag)
 	eventually(t, "run on the event", func() bool { return runs() == 1 && gone(flag) })
+}
+
+func TestSemaphoreAsksTheTosser(t *testing.T) {
+	flag, cmd, runs := setup(t, false)
+	stopTosser := tosser.Start(&config.Config{Tosser: &config.Tosser{Command: cmd}})
+	defer stopTosser()
+	stop := Start(&config.Config{Semaphores: []config.Semaphore{{Path: flag, Toss: true}}})
+	defer stop()
+	raise(t, flag)
+	eventually(t, "tosser ran", func() bool { return runs() == 1 && gone(flag) })
+	if last := tosser.Status().Last; last == nil || last.Reason != "semaphore "+flag {
+		t.Errorf("last toss: %+v", last)
+	}
+}
+
+func TestTosserConfig(t *testing.T) {
+	dir := t.TempDir()
+	load := func(extra string) error {
+		p := filepath.Join(dir, "config.yaml")
+		os.WriteFile(p, []byte("address: \"2:5083/85\"\n"+extra), 0o644)
+		_, err := config.Load(p)
+		return err
+	}
+	for yaml, want := range map[string]string{
+		"tosser: {command: \"motoss toss --json scan\", after_session: true}\nsemaphores: [{path: /tmp/x, toss: true}]\ntasks: [{cron_spec: \"@hourly\", toss: true}]\n": "",
+		"semaphores: [{path: /tmp/x, toss: true}]\n":                                   "no tosser",
+		"tasks: [{cron_spec: \"@hourly\", toss: true}]\n":                              "no tosser",
+		"tosser: {command: x}\nsemaphores: [{path: /tmp/x, toss: true, command: y}]\n": "either",
+		"tosser: {after_session: true}\n":                                              "needs a 'command'",
+	} {
+		err := load(yaml)
+		if want == "" && err != nil {
+			t.Errorf("%s: %v", yaml, err)
+		}
+		if want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v, want %q", yaml, err, want)
+		}
+	}
 }

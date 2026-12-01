@@ -26,6 +26,23 @@ paths:
               schema:
                 $ref: '#/components/schemas/AppStatus'
 
+  /api/stream:
+    get:
+      summary: Follow What Happens
+      description: >-
+        Server-Sent Events for programs that follow the mailer: each event is
+        "event: <type>" with "data: {type, time, data}". Types:
+        session_started and session_ended (data: a SessionInfo; a call that
+        failed before its session started ends with a session_ended of
+        state Error), toss_started and toss_finished (data: a TossRun).
+      operationId: followStream
+      responses:
+        '200':
+          description: The event stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
   /api/control:
     post:
       summary: Send Control Command
@@ -609,6 +626,51 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/QueueEntry'
+        tosser:
+          $ref: '#/components/schemas/TosserStatus'
+
+    TosserStatus:
+      type: object
+      properties:
+        configured: { type: boolean }
+        running: { $ref: '#/components/schemas/TossRun' }
+        pending:
+          type: boolean
+          description: Another run was asked for during this one.
+        last: { $ref: '#/components/schemas/TossRun' }
+
+    TossRun:
+      type: object
+      properties:
+        reason:
+          type: string
+          description: What asked for it, e.g. "API", "session with 2:5083/444", "semaphore ./run/flags/moread.poke".
+          example: "session with 2:5083/444"
+        started: { type: string, format: date-time }
+        finished: { type: string, format: date-time }
+        ok: { type: boolean }
+        error: { type: string }
+        summary: { $ref: '#/components/schemas/TossSummary' }
+        report:
+          type: object
+          description: The tosser's own report (motoss --json), when it gave one.
+
+    TossSummary:
+      type: object
+      properties:
+        packets: { type: integer }
+        stored: { type: integer, description: Messages stored in the base. }
+        exported: { type: integer, description: Messages written here and sent. }
+        bad: { type: integer }
+        dupes: { type: integer }
+        areas:
+          type: object
+          description: Messages stored per area.
+          additionalProperties: { type: integer }
+        problems:
+          type: array
+          description: Packets set aside, busy links, warnings.
+          items: { type: string }
 
     # Schemas for /api/control
     ControlRequest:
@@ -616,8 +678,12 @@ components:
       properties:
         action:
           type: string
-          description: The control action to perform.
-          enum: [force_scan, queue_poll, call_now, run_task, mute, unmute, reload_config]
+          description: >-
+            The control action to perform. 'toss' asks for the tosser
+            (tosser.command) to run; it returns at once, and the run is
+            announced on /api/stream and in /api/status. Without a tosser it
+            fails with 409.
+          enum: [force_scan, queue_poll, call_now, run_task, toss, mute, unmute, reload_config]
         address:
           type: string
           description: The FidoNet address for the 'queue_poll' and 'call_now' actions.
