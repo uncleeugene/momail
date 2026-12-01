@@ -6,8 +6,9 @@
 #
 # A node that runs momail with motoss and moread can keep one file for all
 # three instead, node.yaml (see "One configuration for the node" in the
-# README): these settings then go in its mailer section, and the shared ones
-# (address, directories, links) in node, paths and links.
+# README, and node.example.yaml in motoss): these settings then go in its
+# mailer section, and the shared ones (address, directories, links) in node,
+# paths and links.
 #
 # Without -c, momail looks for $MOMAIL_CONFIG, $FTN_CONFIG, ./config.yaml,
 # ~/.config/ftn/node.yaml and /etc/ftn/node.yaml, in that order.
