@@ -7,8 +7,8 @@ import (
 	"github.com/robfig/cron/v3"
 	"uncleeugene.kz/momail/actions"
 	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/logutil"
 	"uncleeugene.kz/momail/jobs"
+	"uncleeugene.kz/momail/logutil"
 )
 
 // Start initializes and starts the cron scheduler with tasks from the config.

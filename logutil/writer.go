@@ -3,6 +3,7 @@ package logutil
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -26,7 +27,11 @@ func NewRotatableWriter(filename string, maxSizeKB int) (*RotatableWriter, error
 	return w, nil
 }
 
+// open opens the file for appending, creating it and its folder.
 func (w *RotatableWriter) open() error {
+	if err := os.MkdirAll(filepath.Dir(w.filename), 0o755); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(w.filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		return err

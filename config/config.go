@@ -190,7 +190,9 @@ type Config struct {
 	// Example: ["nodelist", "r50pnt"] will look for the latest nodelist.xxx and r50pnt.xxx
 	Nodelists []string `yaml:"nodelists"`
 
-	// SessionLog is the path to the separate session log file.
+	// SessionLog is the old text session log. momail no longer writes it:
+	// SessionHistory keeps every session. When the history file does not
+	// exist yet, it is seeded from this file once.
 	SessionLog string `yaml:"session_log"`
 
 	// SessionHistory is the file the dashboard's session history and
