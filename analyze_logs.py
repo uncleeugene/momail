@@ -7,7 +7,10 @@ from collections import defaultdict
 import json
 import urllib.request
 
-# Regex to parse log lines
+# momail's session history (session_history, sessions.jsonl by default) has
+# one JSON object per session. Older momail wrote a text session log
+# (session_log) instead, and the main log has the same lines; both are still
+# read, line by line, with this pattern:
 # Example: 2026/02/20 19:37:47 SESSION IN 2:5083/85.1 OK R:0/0 S:0/0 Time:1ms
 LOG_PATTERN = re.compile(
     r'^(?P<date>\d{4}/\d{2}/\d{2}) (?P<time>\d{2}:\d{2}:\d{2}) SESSION (?P<direction>\w+) (?P<address>\S+) (?P<status>\w+) R:(?P<r_files>\d+)/(?P<r_bytes>\d+) S:(?P<s_files>\d+)/(?P<s_bytes>\d+) Time:(?P<duration>\S+)$'
@@ -44,6 +47,59 @@ def parse_duration(duration_str):
         
     return total_seconds
 
+FRACTION = re.compile(r'\.(\d+)')
+
+def parse_time(value):
+    """Parses Go's RFC 3339 time (nanoseconds, Z or an offset) into local time."""
+    if not value or value.startswith('0001-'):
+        return None
+    value = value.replace('Z', '+00:00')
+    value = FRACTION.sub(lambda m: '.' + m.group(1)[:6].ljust(6, '0'), value, count=1)
+    return datetime.fromisoformat(value).astimezone().replace(tzinfo=None, microsecond=0)
+
+def from_json(line):
+    """One session of the session history, or None."""
+    try:
+        s = json.loads(line)
+    except ValueError:
+        return None
+    start = parse_time(s.get('started_at'))
+    if start is None:
+        return None
+    end = parse_time(s.get('end_time')) or start
+    failed = s.get('state') in ('Error', 'Busy') or bool(s.get('error'))
+    return {
+        'dt': end,
+        'direction': s.get('direction', ''),
+        'address': s.get('remote') or 'unknown',
+        'status': 'ERR' if failed else 'OK',
+        'error': s.get('error', '') if failed else '',
+        'r_files': s.get('files_received', 0),
+        'r_bytes': s.get('bytes_received', 0),
+        's_files': s.get('files_sent', 0),
+        's_bytes': s.get('bytes_sent', 0),
+        'duration': max(0.0, (end - start).total_seconds()),
+    }
+
+def from_text(line):
+    """One SESSION line of the old session log or the main log, or None."""
+    match = LOG_PATTERN.match(line)
+    if not match:
+        return None
+    data = match.groupdict()
+    return {
+        'dt': datetime.strptime(f"{data['date']} {data['time']}", '%Y/%m/%d %H:%M:%S'),
+        'direction': data['direction'],
+        'address': data['address'],
+        'status': data['status'],
+        'error': '',
+        'r_files': int(data['r_files']),
+        'r_bytes': int(data['r_bytes']),
+        's_files': int(data['s_files']),
+        's_bytes': int(data['s_bytes']),
+        'duration': parse_duration(data['duration']),
+    }
+
 def format_bytes(size):
     power = 2**10
     n = 0
@@ -72,8 +128,10 @@ def get_todays_holiday(country_code):
     return None
 
 def main():
-    parser = argparse.ArgumentParser(description='Analyze momail session logs.')
-    parser.add_argument('logfile', nargs='?', default='./run/logs/session.log', help='Path to session.log file')
+    parser = argparse.ArgumentParser(description="Analyze momail's sessions.")
+    parser.add_argument('logfile', nargs='?', default='./run/logs/sessions.jsonl',
+                        help="momail's session history (sessions.jsonl, next to the log by default); "
+                             'an old session.log or the main log also works')
     parser.add_argument('--hours', type=int, default=24, help='Analyze last N hours (default: 24)')
     # Add country argument for holiday check, default to Kazakhstan based on user context
     parser.add_argument('--country', type=str, help='Country code for holiday lookup (e.g., US, GB, KZ)')
@@ -94,28 +152,15 @@ def main():
 
     parsed_entries = []
     for line in lines:
-        match = LOG_PATTERN.match(line.strip())
-        if match:
-            data = match.groupdict()
-            dt_str = f"{data['date']} {data['time']}"
-            dt = datetime.strptime(dt_str, '%Y/%m/%d %H:%M:%S')
-            
-            entry = {
-                'dt': dt,
-                'direction': data['direction'],
-                'address': data['address'],
-                'status': data['status'],
-                'r_files': int(data['r_files']),
-                'r_bytes': int(data['r_bytes']),
-                's_files': int(data['s_files']),
-                's_bytes': int(data['s_bytes']),
-                'duration': parse_duration(data['duration'])
-            }
+        line = line.strip()
+        entry = from_json(line) if line.startswith('{') else from_text(line)
+        if entry:
             parsed_entries.append(entry)
 
     if not parsed_entries:
         print("No valid session entries found in log.")
         sys.exit(0)
+    parsed_entries.sort(key=lambda e: e['dt'])
 
     # Determine the analysis window based on the last entry in the log
     last_entry_time = parsed_entries[-1]['dt']
@@ -135,7 +180,8 @@ def main():
     total_r_bytes = 0
     total_s_bytes = 0
     link_stats = defaultdict(lambda: {'count': 0, 'err': 0, 'r_bytes': 0, 's_bytes': 0, 'duration': 0})
-    
+    errors = defaultdict(int)  # (address, reason) -> times
+
     for e in filtered_entries:
         by_direction[e['direction']] += 1
         by_status[e['status']] += 1
@@ -146,6 +192,8 @@ def main():
         ls['count'] += 1
         if e['status'] != 'OK':
             ls['err'] += 1
+            if e['error']:
+                errors[(e['address'], e['error'])] += 1
         ls['r_bytes'] += e['r_bytes']
         ls['s_bytes'] += e['s_bytes']
         ls['duration'] += e['duration']
@@ -172,7 +220,14 @@ def main():
         print(f"{addr:<22} | {stats['count']:<4} | {stats['err']:<3} | {format_bytes(stats['r_bytes']):<10} | {format_bytes(stats['s_bytes']):<10} | {avg_time:.2f}s")
     print("=" * width)
 
-    print(f"\n Graph (X - Failed; # - Succeeeded)")
+    if errors:
+        print(f"\n Why sessions failed:")
+        print("=" * width)
+        for (addr, reason), n in sorted(errors.items(), key=lambda x: -x[1]):
+            print(f"{addr:<22} | {n:>3}x | {reason}")
+        print("=" * width)
+
+    print(f"\n Graph (X - Failed; # - Succeeded)")
     print("=" * width)
     
     addr_width = 18

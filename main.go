@@ -22,12 +22,12 @@ import (
 	"uncleeugene.kz/momail/config"
 	"uncleeugene.kz/momail/cron"
 	"uncleeugene.kz/momail/ftn"
+	"uncleeugene.kz/momail/jobs"
 	"uncleeugene.kz/momail/logstream"
 	"uncleeugene.kz/momail/logutil"
 	"uncleeugene.kz/momail/monitor"
 	"uncleeugene.kz/momail/scheduler"
 	"uncleeugene.kz/momail/semaphore"
-	"uncleeugene.kz/momail/jobs"
 
 	"github.com/urfave/cli/v2"
 )
@@ -398,6 +398,9 @@ func watchConfig(ctx context.Context, wg *sync.WaitGroup, path string, reloadCha
 
 // loadHistory restores the dashboard's session history and statistics.
 func loadHistory(cfg *config.Config) {
+	if cfg.SessionLog != "" {
+		log.Println(logutil.Warn("session_log is no longer written: each session goes to the main log and to session_history (%s). It is only read to start the history; remove it from the configuration.", cfg.SessionHistory))
+	}
 	if err := monitor.LoadHistory(cfg.SessionHistory, cfg.SessionLog); err != nil {
 		log.Println(logutil.Error("Failed to load session history from %s: %v", cfg.SessionHistory, err))
 	}

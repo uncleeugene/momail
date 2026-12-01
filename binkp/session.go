@@ -1700,17 +1700,13 @@ func (s *Session) writeData(data []byte) error {
 
 func (s *Session) logSummary(err error) {
 	duration := time.Since(s.startTime)
-	direction := "IN"
 	directionColored := logutil.Debug("IN")
 	if s.remoteLink != nil {
-		direction = "OUT"
 		directionColored = logutil.Debug("OUT")
 	}
 
-	status := "OK"
 	statusColored := logutil.Success("OK")
 	if err != nil && err != errSessionFinished {
-		status = "ERR"
 		statusColored = logutil.Error("ERR")
 	}
 
@@ -1729,22 +1725,9 @@ func (s *Session) logSummary(err error) {
 		s.filesSent.Load(), s.bytesSent.Load(),
 		duration.Round(time.Millisecond))
 
-	if s.config.SessionLog != "" {
-		// Use RotatableWriter to ensure session log is rotated if it exceeds size
-		f, err := logutil.NewRotatableWriter(s.config.SessionLog, s.config.LogMaxSize)
-		if err != nil {
-			log.Println(logutil.Error("Failed to open session log: %v", err))
-			// Fallback to main log on error
-			log.Println(summary)
-		} else {
-			// Write to session log without color
-			fmt.Fprintf(f, "%s SESSION %s %s %s R:%d/%d S:%d/%d Time:%s\n", time.Now().Format("2006/01/02 15:04:05"), direction, remote, status, s.filesReceived.Load(), s.bytesReceived.Load(), s.filesSent.Load(), s.bytesSent.Load(), duration.Round(time.Millisecond))
-			f.Close()
-		}
-	} else {
-		// No separate session log, write summary to main log
-		log.Println(summary)
-	}
+	// The main log gets a line per session; the session history
+	// (session_history) keeps each one in full.
+	log.Println(summary)
 }
 
 // secure reports whether the session was authenticated by a password. It is

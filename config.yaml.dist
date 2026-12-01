@@ -67,13 +67,16 @@ lookup_method: "dns"
 # Path to the main application log file.
 log_file: "./run/logs/momail.log"
 
-# Path to the session log file (brief summary of each session).
-session_log: "./run/logs/session.log"
+# The folders of the log files are created when missing.
 
-# Session history for the dashboard (error reasons, traffic charts), one JSON
-# object per line, last 90 days. Seeded from session_log on first start.
+# Session history: every session, one JSON object per line, last 90 days.
+# The dashboard (error reasons, traffic charts) and analyze_logs.py read it;
+# the main log also gets a SESSION line for each.
 # Default: sessions.jsonl next to log_file. Set to "off" to keep it in memory only.
 # session_history: "./run/logs/sessions.jsonl"
+
+# session_log, the old text session log, is no longer written. If it is set
+# and the history file does not exist yet, the history starts from it.
 
 # Maximum size for each log file in Kilobytes (KB).
 # When this size is reached, the log file is automatically rotated (renamed to .old).
