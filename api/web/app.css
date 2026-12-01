@@ -105,6 +105,7 @@ tr.sub td { background: var(--surface-2); }
 .filename { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; overflow-wrap: anywhere; }
 .pager { display: flex; gap: 12px; align-items: center; justify-content: flex-end; margin-top: 12px; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.job-output { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85em; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; background: var(--log-bg); color: var(--log-fg); padding: 10px; border-radius: 6px; margin: 0; min-width: min(60ch, 80vw); }
 
 /* ---- Controls ---------------------------------------------------------- */
 .btn { white-space: nowrap; padding: 7px 14px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; font: inherit; font-weight: 600; background: var(--surface-2); color: var(--text); text-decoration: none; display: inline-block; }
