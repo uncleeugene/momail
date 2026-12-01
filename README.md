@@ -77,7 +77,7 @@ MoMail is a fresh take on the classic FTN mailer, designed for the modern age. B
 
 ### One configuration for the node
 
-A node that runs momail with motoss (tosser) and moread (reader) can keep one file for all three, `node.yaml`, instead of three that repeat each other. The format is described in motoss's [node configuration spec](https://github.com/uncleeugene/motoss/blob/main/docs/node-config-spec.md), with a complete example in [node.example.yaml](https://github.com/uncleeugene/motoss/blob/main/node.example.yaml); `motoss node-config` writes it from the files you have. momail reads:
+A node that runs momail with motoss (tosser) and moread (reader) can keep one file for all three, `node.yaml`, instead of three that repeat each other. The format is described in motoss's [node configuration spec](https://github.com/uncleeugene/motoss/blob/main/docs/node-config-spec.md), with a complete example in [node.example.yaml](https://github.com/uncleeugene/motoss/blob/main/node.example.yaml) and every setting of the three programs, with how they work together, in [node.reference.yaml](https://github.com/uncleeugene/motoss/blob/main/node.reference.yaml); `motoss node-config` writes it from the files you have. momail reads:
 
 *   `node` (address, name, sysop, location) and `paths` (inbounds, the outbound root, nodelists);
 *   the links that have a `mailer` block (`host`, `working_time`, …; `password` is shared with motoss unless the block sets its own);
