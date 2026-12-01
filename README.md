@@ -75,6 +75,18 @@ MoMail is a fresh take on the classic FTN mailer, designed for the modern age. B
     ./momail -c run/config/config.yaml
     ```
 
+### One configuration for the node
+
+A node that runs momail with motoss (tosser) and moread (reader) can keep one file for all three, `node.yaml`, instead of three that repeat each other. The format is described in motoss's [node configuration spec](https://github.com/uncleeugene/motoss/blob/main/docs/node-config-spec.md); `motoss node-config` writes it from the files you have. momail reads:
+
+*   `node` (address, name, sysop, location) and `paths` (inbounds, the outbound root, nodelists);
+*   the links that have a `mailer` block (`host`, `working_time`, …; `password` is shared with motoss unless the block sets its own);
+*   the `mailer` section: everything else of `config.yaml`.
+
+With a `tosser` in the mailer section, momail fills in what the file already says: the tosser's command (`motoss toss --json -c <this file> scan`) and a semaphore on moread's poke flag (`<paths.flags>/moread.poke`). Typos in momail's parts are reported with their line in `node.yaml`. With `-w`, momail reloads only when its own parts change, so motoss writing areafix subscriptions to the file does not restart the mailer.
+
+Without `-c`, momail looks for `$MOMAIL_CONFIG`, `$FTN_CONFIG`, `./config.yaml`, `~/.config/ftn/node.yaml` and `/etc/ftn/node.yaml`, in that order, and logs which it uses.
+
 ### Usage
 #### Command line interface
 
