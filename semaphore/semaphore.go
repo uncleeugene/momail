@@ -19,9 +19,10 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"uncleeugene.kz/momail/actions"
 	"uncleeugene.kz/momail/config"
+	"uncleeugene.kz/momail/jobs"
 	"uncleeugene.kz/momail/logutil"
-	"uncleeugene.kz/momail/tosser"
 )
 
 // PollInterval is how often semaphores are looked at besides events.
@@ -32,6 +33,7 @@ var PollInterval = 5 * time.Second
 var settle = 200 * time.Millisecond
 
 type watched struct {
+	cfg     *config.Config
 	sem     config.Semaphore
 	abs     string
 	kick    chan struct{} // capacity 1: a pending check
@@ -54,7 +56,7 @@ func Start(cfg *config.Config) (shutdown func()) {
 		if err != nil {
 			abs = s.Path
 		}
-		w := &watched{sem: s, abs: abs, kick: make(chan struct{}, 1)}
+		w := &watched{cfg: cfg, sem: s, abs: abs, kick: make(chan struct{}, 1)}
 		sems = append(sems, w)
 		byPath[abs] = w
 	}
@@ -165,8 +167,18 @@ func (w *watched) check() {
 		log.Println(logutil.Error("Semaphore %s: cannot remove it (%v); not running its command", w.sem.Path, err))
 		return
 	}
-	if w.sem.Toss {
-		if err := tosser.Request("semaphore " + w.sem.Path); err != nil {
+	// toss: true is run: toss (the configuration says so).
+	if run := w.sem.Run; run != "" || w.sem.Toss {
+		if run == "" {
+			run = config.TossJob
+		}
+		if err := jobs.Request(run, "semaphore "+w.sem.Path); err != nil {
+			log.Println(logutil.Error("Semaphore %s: %v", w.sem.Path, err))
+		}
+		return
+	}
+	if w.sem.Action != "" {
+		if err := actions.Do(w.cfg, w.sem.Action, "semaphore "+w.sem.Path); err != nil {
 			log.Println(logutil.Error("Semaphore %s: %v", w.sem.Path, err))
 		}
 		return

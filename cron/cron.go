@@ -5,9 +5,10 @@ import (
 	"os/exec"
 
 	"github.com/robfig/cron/v3"
+	"uncleeugene.kz/momail/actions"
 	"uncleeugene.kz/momail/config"
 	"uncleeugene.kz/momail/logutil"
-	"uncleeugene.kz/momail/tosser"
+	"uncleeugene.kz/momail/jobs"
 )
 
 // Start initializes and starts the cron scheduler with tasks from the config.
@@ -22,8 +23,17 @@ func Start(cfg *config.Config) (shutdown func()) {
 		// Capture task in a local variable for the closure.
 		t := task
 		_, err := c.AddFunc(t.CronSpec, func() {
-			if t.Toss {
-				if err := tosser.Request("task " + t.CronSpec); err != nil {
+			if run := t.Run; run != "" || t.Toss {
+				if run == "" {
+					run = config.TossJob
+				}
+				if err := jobs.Request(run, "task "+t.CronSpec); err != nil {
+					log.Println(logutil.Error("Cron: %v", err))
+				}
+				return
+			}
+			if t.Action != "" {
+				if err := actions.Do(cfg, t.Action, "task "+t.CronSpec); err != nil {
 					log.Println(logutil.Error("Cron: %v", err))
 				}
 				return

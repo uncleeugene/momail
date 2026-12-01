@@ -68,8 +68,10 @@ type AppStatus struct {
 	// Nodes holds per-node results, keyed by address, for the nodes in the
 	// queue and the configured links.
 	Nodes map[string]NodeStat `json:"nodes"`
-	// Tosser is the tosser's state, if one is configured.
+	// Tosser is the tosser's state (the "toss" job), if one is configured.
 	Tosser TosserStatus `json:"tosser"`
+	// Jobs are the configured jobs and their state, by name.
+	Jobs map[string]JobStatus `json:"jobs"`
 }
 
 // recentInStatus is how many finished sessions /api/status carries.
@@ -290,5 +292,6 @@ func GetStatus() AppStatus {
 
 	status.Nodes = nodeStatsFor(queueCopy)
 	status.Tosser = tosserStatus()
+	status.Jobs = jobsStatus()
 	return status
 }

@@ -16,9 +16,9 @@ import (
 
 	"uncleeugene.kz/momail/config"
 	"uncleeugene.kz/momail/ftn"
+	"uncleeugene.kz/momail/jobs"
 	"uncleeugene.kz/momail/logstream"
 	"uncleeugene.kz/momail/monitor"
-	"uncleeugene.kz/momail/tosser"
 )
 
 func testConfig(t *testing.T, token string) *config.Config {
@@ -347,19 +347,31 @@ func TestStreamAndToss(t *testing.T) {
 	}
 
 	// Asking for a toss without a tosser.
-	tosser.Start(cfg)()
+	jobs.Start(cfg)()
 	w := do(t, NewHandler(cfg, nil), req{method: "POST", path: "/api/control", ctype: "application/json",
 		body: `{"action":"toss"}`, auth: "Bearer s3cret"})
 	if w.Code != http.StatusConflict {
 		t.Errorf("toss without a tosser: %d %s", w.Code, w.Body)
 	}
 	// With one.
-	cfg.Tosser = &config.Tosser{Command: "true"}
-	stop := tosser.Start(cfg)
+	cfg.Jobs = map[string]*config.Job{"toss": {Command: "true"}}
+	stop := jobs.Start(cfg)
 	defer stop()
 	w = do(t, NewHandler(cfg, nil), req{method: "POST", path: "/api/control", ctype: "application/json",
 		body: `{"action":"toss"}`, auth: "Bearer s3cret"})
 	if w.Code != http.StatusOK {
 		t.Errorf("toss: %d %s", w.Code, w.Body)
+	}
+	// A named job.
+	for body, want := range map[string]int{
+		`{"action":"run","job":"toss"}`: http.StatusOK,
+		`{"action":"run","job":"nope"}`: http.StatusNotFound,
+		`{"action":"run"}`:              http.StatusBadRequest,
+	} {
+		w = do(t, NewHandler(cfg, nil), req{method: "POST", path: "/api/control", ctype: "application/json",
+			body: body, auth: "Bearer s3cret"})
+		if w.Code != want {
+			t.Errorf("%s: %d %s, want %d", body, w.Code, w.Body, want)
+		}
 	}
 }

@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/tosser"
+	"uncleeugene.kz/momail/ftn"
+	"uncleeugene.kz/momail/jobs"
+	"uncleeugene.kz/momail/monitor"
 )
 
 func init() {
@@ -170,13 +172,15 @@ func TestEvents(t *testing.T) {
 
 func TestSemaphoreAsksTheTosser(t *testing.T) {
 	flag, cmd, runs := setup(t, false)
-	stopTosser := tosser.Start(&config.Config{Tosser: &config.Tosser{Command: cmd}})
+	stopTosser := jobs.Start(&config.Config{Jobs: map[string]*config.Job{"toss": {Command: cmd}}})
 	defer stopTosser()
-	stop := Start(&config.Config{Semaphores: []config.Semaphore{{Path: flag, Toss: true}}})
+	stop := Start(&config.Config{Semaphores: []config.Semaphore{{Path: flag, Run: "toss"}}})
 	defer stop()
 	raise(t, flag)
 	eventually(t, "tosser ran", func() bool { return runs() == 1 && gone(flag) })
-	if last := tosser.Status().Last; last == nil || last.Reason != "semaphore "+flag {
+	// The run is recorded when the command has exited.
+	eventually(t, "toss recorded", func() bool { return jobs.Status()["toss"].Last != nil })
+	if last := jobs.Status()["toss"].Last; last.Reason != "semaphore "+flag {
 		t.Errorf("last toss: %+v", last)
 	}
 }
@@ -193,7 +197,7 @@ func TestTosserConfig(t *testing.T) {
 		"tosser: {command: \"motoss toss --json scan\", after_session: true}\nsemaphores: [{path: /tmp/x, toss: true}]\ntasks: [{cron_spec: \"@hourly\", toss: true}]\n": "",
 		"semaphores: [{path: /tmp/x, toss: true}]\n":                                   "no tosser",
 		"tasks: [{cron_spec: \"@hourly\", toss: true}]\n":                              "no tosser",
-		"tosser: {command: x}\nsemaphores: [{path: /tmp/x, toss: true, command: y}]\n": "either",
+		"tosser: {command: x}\nsemaphores: [{path: /tmp/x, toss: true, command: y}]\n": "needs one of",
 		"tosser: {after_session: true}\n":                                              "needs a 'command'",
 	} {
 		err := load(yaml)
@@ -204,4 +208,15 @@ func TestTosserConfig(t *testing.T) {
 			t.Errorf("%s: %v, want %q", yaml, err, want)
 		}
 	}
+}
+
+func TestSemaphoreAction(t *testing.T) {
+	flag, _, _ := setup(t, false)
+	addr, _ := ftn.ParseFidoAddress("2:5083/85", 2)
+	cfg := &config.Config{Address: "2:5083/85", ParsedAddress: addr, Semaphores: []config.Semaphore{{Path: flag, Action: "mute"}}}
+	stop := Start(cfg)
+	defer stop()
+	defer monitor.SetMuted(false)
+	raise(t, flag)
+	eventually(t, "muted", func() bool { return monitor.IsMuted() && gone(flag) })
 }

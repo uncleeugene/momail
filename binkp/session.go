@@ -47,6 +47,13 @@ var errSessionFinished = errors.New("session finished normally")
 // ErrRemoteBusy indicates the remote system sent M_BSY.
 var ErrRemoteBusy = errors.New("remote system is busy")
 
+// RunJob and DoAction let triggers start a job or do one of momail's
+// actions; main sets them (this package cannot import those).
+var (
+	RunJob   func(name, reason string) error
+	DoAction func(action, reason string) error
+)
+
 // OnSessionEnd is called when a session finishes.
 // success is true if the session completed without error.
 var OnSessionEnd func(success bool)
@@ -108,6 +115,8 @@ type Session struct {
 
 	// pendingCommands holds triggers to be executed after session
 	pendingCommands []string
+	// pendingRuns holds triggers' jobs and actions, likewise.
+	pendingRuns []func()
 
 	// Concurrency control for full-duplex
 	wg          sync.WaitGroup
@@ -1248,6 +1257,28 @@ func (s *Session) executeTriggers(path string) {
 				log.Println(logutil.Error("Error matching trigger mask '%s': %v\n", mask, err))
 				continue
 			}
+			if matched && (t.Run != "" || t.Action != "") {
+				reason := "trigger " + mask + ": " + filename
+				run, action := t.Run, t.Action
+				do := func() {
+					var err error
+					switch {
+					case run != "" && RunJob != nil:
+						err = RunJob(run, reason)
+					case action != "" && DoAction != nil:
+						err = DoAction(action, reason)
+					}
+					if err != nil {
+						log.Println(logutil.Error("Trigger '%s': %v", mask, err))
+					}
+				}
+				if t.RunAfterSession {
+					s.pendingRuns = append(s.pendingRuns, do)
+				} else {
+					do()
+				}
+				break
+			}
 			if matched && t.Command != "" {
 				// Use forward slashes for paths in commands for better cross-platform compatibility.
 				cmdStr := strings.ReplaceAll(t.Command, "{file}", filepath.ToSlash(path))
@@ -1265,6 +1296,10 @@ func (s *Session) executeTriggers(path string) {
 }
 
 func (s *Session) executePendingTriggers() {
+	for _, do := range s.pendingRuns {
+		do()
+	}
+	s.pendingRuns = nil
 	if len(s.pendingCommands) > 0 {
 		log.Println(logutil.Debug("Executing pending triggers..."))
 		for _, cmdStr := range s.pendingCommands {

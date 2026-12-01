@@ -17,8 +17,10 @@ type Event struct {
 const (
 	EventSessionStarted = "session_started" // Data: SessionInfo
 	EventSessionEnded   = "session_ended"   // Data: SessionInfo
-	EventTossStarted    = "toss_started"    // Data: TossRun
-	EventTossFinished   = "toss_finished"   // Data: TossRun
+	EventTossStarted    = "toss_started"    // Data: JobRun of the "toss" job
+	EventTossFinished   = "toss_finished"   // Data: JobRun of the "toss" job
+	EventJobStarted     = "job_started"     // Data: JobRun
+	EventJobFinished    = "job_finished"    // Data: JobRun
 )
 
 var (
@@ -56,8 +58,10 @@ func Publish(typ string, data any) {
 	}
 }
 
-// TossRun is one run of the tosser.
-type TossRun struct {
+// JobRun is one run of a job.
+type JobRun struct {
+	// Job is the job's name ("toss" for the tosser).
+	Job string `json:"job"`
 	// Reason says what asked for it: "API", "session with 2:5083/444",
 	// "semaphore ...", "task".
 	Reason   string     `json:"reason"`
@@ -65,10 +69,27 @@ type TossRun struct {
 	Finished *time.Time `json:"finished,omitempty"`
 	OK       bool       `json:"ok"`
 	Error    string     `json:"error,omitempty"`
+	// ExitCode is the command's exit status.
+	ExitCode int `json:"exit_code"`
+	// Output is the last lines the command wrote (its report aside).
+	Output string `json:"output,omitempty"`
 	// Summary adds up the report's steps; Report is the tosser's own
 	// (motoss --json), when it gave one.
 	Summary *TossSummary `json:"summary,omitempty"`
 	Report  any          `json:"report,omitempty"`
+}
+
+// TossRun is a run of the tosser: the "toss" job.
+type TossRun = JobRun
+
+// JobStatus is a job's state, in /api/status.
+type JobStatus struct {
+	Command      string  `json:"command"`
+	AfterSession bool    `json:"after_session"`
+	Running      *JobRun `json:"running,omitempty"`
+	// Pending is true when another run was asked for during this one.
+	Pending bool    `json:"pending"`
+	Last    *JobRun `json:"last,omitempty"`
 }
 
 // TossSummary is what a toss did, in brief.
@@ -94,20 +115,36 @@ type TosserStatus struct {
 }
 
 var (
-	tosserMu sync.Mutex
-	tosser   TosserStatus
+	jobsMu sync.Mutex
+	jobs   = map[string]JobStatus{}
 )
 
-// SetTosser records the tosser's state for /api/status.
-func SetTosser(st TosserStatus) {
-	tosserMu.Lock()
-	tosser = st
-	tosserMu.Unlock()
+// SetJobs records the jobs' state for /api/status.
+func SetJobs(st map[string]JobStatus) {
+	jobsMu.Lock()
+	jobs = st
+	jobsMu.Unlock()
 	notify()
 }
 
+func jobsStatus() map[string]JobStatus {
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	out := make(map[string]JobStatus, len(jobs))
+	for k, v := range jobs {
+		out[k] = v
+	}
+	return out
+}
+
+// tosserStatus is the "toss" job's state, as /api/status has carried it
+// since before there were other jobs.
 func tosserStatus() TosserStatus {
-	tosserMu.Lock()
-	defer tosserMu.Unlock()
-	return tosser
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	j, ok := jobs["toss"]
+	if !ok {
+		return TosserStatus{}
+	}
+	return TosserStatus{Configured: true, Running: j.Running, Pending: j.Pending, Last: j.Last}
 }

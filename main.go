@@ -16,6 +16,7 @@ import (
 	"github.com/fatih/color"
 	"github.com/fsnotify/fsnotify"
 	"gopkg.in/yaml.v3"
+	"uncleeugene.kz/momail/actions"
 	"uncleeugene.kz/momail/api"
 	"uncleeugene.kz/momail/binkp"
 	"uncleeugene.kz/momail/config"
@@ -26,7 +27,7 @@ import (
 	"uncleeugene.kz/momail/monitor"
 	"uncleeugene.kz/momail/scheduler"
 	"uncleeugene.kz/momail/semaphore"
-	"uncleeugene.kz/momail/tosser"
+	"uncleeugene.kz/momail/jobs"
 
 	"github.com/urfave/cli/v2"
 )
@@ -253,7 +254,9 @@ func runDaemon(c *cli.Context, cfg *config.Config, cfgPath string) error {
 		schedulerShutdown := scheduler.Start(cfg, isFirstRun)
 		isFirstRun = false
 		cronShutdown := cron.Start(cfg)
-		tosserShutdown := tosser.Start(cfg)
+		jobsShutdown := jobs.Start(cfg)
+		binkp.RunJob = jobs.Request
+		binkp.DoAction = func(action, reason string) error { return actions.Do(cfg, action, reason) }
 		semaphoreShutdown := semaphore.Start(cfg)
 
 		reloadConfig := func() {
@@ -262,6 +265,7 @@ func runDaemon(c *cli.Context, cfg *config.Config, cfgPath string) error {
 			default:
 			}
 		}
+		actions.Reload = reloadConfig
 		api.Start(serviceCtx, cfg, reloadConfig)
 
 		wg.Add(1)
@@ -282,7 +286,7 @@ func runDaemon(c *cli.Context, cfg *config.Config, cfgPath string) error {
 			schedulerShutdown()
 			cronShutdown()
 			semaphoreShutdown()
-			tosserShutdown()
+			jobsShutdown()
 			serviceCancel() // This will stop the binkp server
 
 			// Reload config
@@ -316,7 +320,7 @@ func runDaemon(c *cli.Context, cfg *config.Config, cfgPath string) error {
 			schedulerShutdown()
 			cronShutdown()
 			semaphoreShutdown()
-			tosserShutdown()
+			jobsShutdown()
 			serviceCancel()
 			goto end
 		}

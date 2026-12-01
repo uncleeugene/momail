@@ -109,14 +109,33 @@ func FromNode(data []byte, path string) ([]byte, error) {
 	setKey(out, "links", links)
 	mergeInto(out, mailer)
 
-	// What the node configuration lets momail derive (spec section 4).
+	// What the node configuration lets momail derive (spec section 4). The
+	// tosser is "tosser", or the job "toss" in "jobs": either way, without
+	// a command it runs motoss with this file.
+	tossCmd := scalar("motoss toss --json -c " + shellQuote(abs) + " scan")
+	hasTosser := false
 	if t := valueOf(out, "tosser"); t != nil && t.Kind == yaml.MappingNode {
+		hasTosser = true
 		if valueOf(t, "command") == nil {
 			// Its own copy, so the file's node is left as it was.
 			nt := &yaml.Node{Kind: yaml.MappingNode, Content: append([]*yaml.Node(nil), t.Content...)}
-			setKey(nt, "command", scalar("motoss toss --json -c "+shellQuote(abs)+" scan"))
+			setKey(nt, "command", tossCmd)
 			setKey(out, "tosser", nt)
 		}
+	}
+	if js := valueOf(out, "jobs"); js != nil && js.Kind == yaml.MappingNode {
+		if t := valueOf(js, "toss"); t != nil && t.Kind == yaml.MappingNode {
+			hasTosser = true
+			if valueOf(t, "command") == nil {
+				nt := &yaml.Node{Kind: yaml.MappingNode, Content: append([]*yaml.Node(nil), t.Content...)}
+				setKey(nt, "command", tossCmd)
+				njs := &yaml.Node{Kind: yaml.MappingNode, Content: append([]*yaml.Node(nil), js.Content...)}
+				setKey(njs, "toss", nt)
+				setKey(out, "jobs", njs)
+			}
+		}
+	}
+	if hasTosser {
 		if flags := valueOf(paths, "flags"); flags != nil && flags.Value != "" {
 			poke := filepath.Join(absFrom(dir, flags.Value), "moread.poke")
 			sems := valueOf(out, "semaphores")
@@ -135,7 +154,7 @@ func FromNode(data []byte, path string) ([]byte, error) {
 				}
 				s := &yaml.Node{Kind: yaml.MappingNode}
 				setKey(s, "path", scalar(poke))
-				setKey(s, "toss", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+				setKey(s, "run", scalar("toss"))
 				ns.Content = append(ns.Content, s)
 				setKey(out, "semaphores", ns)
 			}
