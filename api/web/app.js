@@ -723,19 +723,34 @@ async function loadLinks() {
 /* ======================================================================= */
 
 let health = null;
+// Banners closed on this page, by check and level: they stay closed until
+// the page is reloaded, unless the check gets worse (a warning becomes a
+// problem) or clears and comes back.
+const healthClosed = new Set();
 
 async function loadHealth() {
     try { health = await api('/api/health'); } catch (e) { return; }
+    renderHealth();
+    if (currentTab === 'files') renderFiles();
+}
+
+function renderHealth() {
     const banner = $('health-banner');
     clear(banner);
     const issues = health.checks.filter((c) => c.level !== 'ok');
-    for (const c of issues) {
+    const showing = new Set(issues.map((c) => c.id + ':' + c.level));
+    for (const k of healthClosed) if (!showing.has(k)) healthClosed.delete(k);
+    const open = issues.filter((c) => !healthClosed.has(c.id + ':' + c.level));
+    for (const c of open) {
         banner.appendChild(el('div', { class: 'health-item ' + c.level, role: c.level === 'error' ? 'alert' : null },
             el('span', { class: 'icon', 'aria-hidden': 'true', text: c.level === 'error' ? '✖' : '⚠' }),
-            el('div', {}, el('strong', { text: (c.level === 'error' ? 'Problem: ' : 'Warning: ') + c.title }), c.detail)));
+            el('div', { class: 'health-text' }, el('strong', { text: (c.level === 'error' ? 'Problem: ' : 'Warning: ') + c.title }), c.detail),
+            el('button', {
+                class: 'health-close', type: 'button', text: '×', title: 'Close (until the page is reloaded)', 'aria-label': 'Close',
+                onclick: () => { healthClosed.add(c.id + ':' + c.level); renderHealth(); },
+            })));
     }
-    banner.hidden = issues.length === 0;
-    if (currentTab === 'files') renderFiles();
+    banner.hidden = open.length === 0;
 }
 
 function renderFiles() {
