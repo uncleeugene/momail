@@ -34,7 +34,8 @@ paths:
         "event: <type>" with "data: {type, time, data}". Types:
         session_started and session_ended (data: a SessionInfo; a call that
         failed before its session started ends with a session_ended of
-        state Error), toss_started and toss_finished (data: a TossRun).
+        state Error), toss_started and toss_finished (data: a TossRun), job_started and
+        job_finished for every job, the tosser's included (data: a TossRun).
       operationId: followStream
       responses:
         '200':
@@ -628,6 +629,20 @@ components:
             $ref: '#/components/schemas/QueueEntry'
         tosser:
           $ref: '#/components/schemas/TosserStatus'
+        jobs:
+          type: object
+          description: The configured jobs, by name ("toss" is the tosser).
+          additionalProperties:
+            $ref: '#/components/schemas/JobStatus'
+
+    JobStatus:
+      type: object
+      properties:
+        command: { type: string }
+        after_session: { type: boolean }
+        running: { $ref: '#/components/schemas/TossRun' }
+        pending: { type: boolean }
+        last: { $ref: '#/components/schemas/TossRun' }
 
     TosserStatus:
       type: object
@@ -641,7 +656,11 @@ components:
 
     TossRun:
       type: object
+      description: A run of a job (the tosser's, or any other).
       properties:
+        job: { type: string, description: The job's name. }
+        exit_code: { type: integer }
+        output: { type: string, description: The last lines the command wrote. }
         reason:
           type: string
           description: What asked for it, e.g. "API", "session with 2:5083/444", "semaphore ./run/flags/moread.poke".
@@ -682,8 +701,9 @@ components:
             The control action to perform. 'toss' asks for the tosser
             (tosser.command) to run; it returns at once, and the run is
             announced on /api/stream and in /api/status. Without a tosser it
-            fails with 409.
-          enum: [force_scan, queue_poll, call_now, run_task, toss, mute, unmute, reload_config]
+            fails with 409. 'run' starts the job named in 'job' the same way
+            (404 for a job that is not configured).
+          enum: [force_scan, queue_poll, call_now, run_task, toss, run, mute, unmute, reload_config]
         address:
           type: string
           description: The FidoNet address for the 'queue_poll' and 'call_now' actions.
@@ -695,6 +715,10 @@ components:
         suspended:
           type: boolean
           description: For 'queue_poll', suspend the node at once.
+        job:
+          type: string
+          description: The job for the 'run' action, by name.
+          example: "backup"
         command:
           type: string
           description: The exact command string for 'run_task' action, as defined in config.

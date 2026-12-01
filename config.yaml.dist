@@ -188,6 +188,8 @@ links:
 # -----------------------------------------------------------------------------
 # Execute commands when specific files are received.
 # Masks ignore case: "*.mo?" matches both 0000ffff.mo0 and 0000FFFF.MO0.
+# Instead of "command", a trigger may "run" a job (see jobs) or do an
+# "action" (see semaphores).
 
 triggers:
   # Example: Create a semaphore file for a tosser (like HPT) when a packet arrives.
@@ -215,9 +217,15 @@ tasks:
   #   command: "/path/to/maintenance_script.sh"
 
   # Example: run the tosser (see tosser below) every half hour, in case
-  # mail came in another way.
+  # mail came in another way. ("toss: true" is "run: toss".)
   # - cron_spec: "@every 30m"
   #   toss: true
+
+  # Example: run a job (see jobs), or do one of momail's actions.
+  # - cron_spec: "0 4 * * *"
+  #   run: backup
+  # - cron_spec: "0 * * * *"
+  #   action: "poll 2:123/456"
 
 # -----------------------------------------------------------------------------
 # Semaphores
@@ -232,6 +240,16 @@ tasks:
 #
 # keep: true leaves the file in place and runs the command whenever the
 # file's time changes, for a semaphore other programs watch too.
+#
+# Instead of "command", a semaphore may "run" a job (see jobs; "toss: true"
+# is "run: toss"), or do one of momail's actions:
+#   call ADDRESS            call the system now
+#   poll ADDRESS [FLAVOR]   queue a poll (crash, normal, direct or hold;
+#                           default crash)
+#   scan                    look at the outbound now
+#   mute, unmute            stop and resume calls and sessions
+#   reload                  read the configuration again
+# Tasks and triggers take "run" and "action" too.
 
 # semaphores:
   # Example: the moread editor asks for its mail to be sent (flags.poke in
@@ -240,6 +258,8 @@ tasks:
   # a command of its own.
   # - path: "./run/flags/moread.poke"
   #   toss: true
+  # - path: "./run/flags/poll.uplink"
+  #   action: "poll 2:123/456"
 
 # -----------------------------------------------------------------------------
 # Tosser
@@ -257,3 +277,23 @@ tasks:
 # tosser:
 #   command: "motoss toss --json -c ./run/config/motoss.yaml scan"
 #   after_session: true
+
+# -----------------------------------------------------------------------------
+# Jobs
+# -----------------------------------------------------------------------------
+# Commands momail runs as jobs, by name, as it runs the tosser: one run at a
+# time, requests while one runs make it run once more, and each run is shown
+# in /api/status and announced on /api/stream (job_started, job_finished,
+# with the exit status and the last lines of output). Semaphores, tasks and
+# triggers start them with "run: NAME", the API with action "run" and
+# "job": NAME, and moread's Mailer dialog with its Run buttons.
+#
+# The tosser above is the job named "toss": "tosser:" is a shorter way of
+# writing it (give one or the other).
+
+# jobs:
+#   nodelist:
+#     command: "motoss nodelist -c ./run/config/motoss.yaml"
+#   backup:
+#     command: "/path/to/backup.sh"
+#     after_session: false   # true: also after every session that brought files

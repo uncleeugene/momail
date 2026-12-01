@@ -1036,3 +1036,26 @@ func TestUppercaseBundleQueuesLowercaseTrigger(t *testing.T) {
 		t.Fatalf("pendingCommands = %q, want the bundle's toss command", s.pendingCommands)
 	}
 }
+
+func TestTriggersRunJobsAndActions(t *testing.T) {
+	var got []string
+	RunJob = func(name, reason string) error { got = append(got, "job "+name+" ("+reason+")"); return nil }
+	DoAction = func(action, reason string) error { got = append(got, "action "+action); return nil }
+	defer func() { RunJob, DoAction = nil, nil }()
+	s := &Session{config: &config.Config{Triggers: []config.Trigger{
+		{Masks: []string{"nodelist.*"}, Run: "nodelist", RunAfterSession: true},
+		{Masks: []string{"*.req"}, Action: "scan"},
+	}}}
+	s.executeTriggers("/inbound/NODELIST.335")
+	if len(got) != 0 {
+		t.Fatalf("ran before the session ended: %v", got)
+	}
+	s.executeTriggers("/inbound/0000ffff.req")
+	if len(got) != 1 || got[0] != "action scan" {
+		t.Fatalf("immediate action: %v", got)
+	}
+	s.executePendingTriggers()
+	if len(got) != 2 || got[1] != "job nodelist (trigger nodelist.*: NODELIST.335)" {
+		t.Fatalf("after the session: %v", got)
+	}
+}

@@ -21,11 +21,11 @@ import (
 	"uncleeugene.kz/momail/binkp"
 	"uncleeugene.kz/momail/config"
 	"uncleeugene.kz/momail/ftn"
+	"uncleeugene.kz/momail/jobs"
 	"uncleeugene.kz/momail/logstream"
 	"uncleeugene.kz/momail/logutil"
 	"uncleeugene.kz/momail/monitor"
 	"uncleeugene.kz/momail/scheduler"
-	"uncleeugene.kz/momail/tosser"
 )
 
 //go:embed web
@@ -484,6 +484,7 @@ func handleControl(w http.ResponseWriter, r *http.Request, cfg *config.Config, r
 		Flavor    string `json:"flavor"`
 		Command   string `json:"command"`
 		Suspended bool   `json:"suspended"`
+		Job       string `json:"job"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
@@ -581,11 +582,21 @@ func handleControl(w http.ResponseWriter, r *http.Request, cfg *config.Config, r
 		scheduler.TriggerScan("poll queued via API")
 		writeOK(w, fmt.Sprintf("Poll queued for %s", target))
 	case "toss":
-		if err := tosser.Request("API"); err != nil {
+		if err := jobs.Request(config.TossJob, "API"); err != nil {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
 		writeOK(w, "Toss requested")
+	case "run":
+		if reqBody.Job == "" {
+			writeError(w, http.StatusBadRequest, "job is required for run")
+			return
+		}
+		if err := jobs.Request(reqBody.Job, "API"); err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeOK(w, fmt.Sprintf("Job %s requested", reqBody.Job))
 	case "run_task":
 		if reqBody.Command == "" {
 			writeError(w, http.StatusBadRequest, "command is required for run_task")

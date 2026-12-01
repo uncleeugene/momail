@@ -81,7 +81,7 @@ func TestLoadNode(t *testing.T) {
 	if c.Tosser == nil || c.Tosser.Command != "motoss toss --json -c "+p+" scan" || !c.Tosser.AfterSession {
 		t.Errorf("tosser: %+v", c.Tosser)
 	}
-	if len(c.Semaphores) != 1 || c.Semaphores[0].Path != "/srv/ftn/flags/moread.poke" || !c.Semaphores[0].Toss {
+	if len(c.Semaphores) != 1 || c.Semaphores[0].Path != "/srv/ftn/flags/moread.poke" || c.Semaphores[0].Run != "toss" {
 		t.Errorf("semaphores: %+v", c.Semaphores)
 	}
 }

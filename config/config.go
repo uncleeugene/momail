@@ -25,9 +25,12 @@ type Link struct {
 }
 
 // Trigger defines an action to execute when a file matching the mask is received.
+// It runs a command, a job (Run) or one of momail's actions (Action).
 type Trigger struct {
 	Masks           []string `yaml:"masks"`
 	Command         string   `yaml:"command"`
+	Run             string   `yaml:"run"`
+	Action          string   `yaml:"action"`
 	RunAfterSession bool     `yaml:"run_after_session"`
 }
 
@@ -39,8 +42,14 @@ type Semaphore struct {
 	Path string `yaml:"path"`
 	// Command is the shell command to run.
 	Command string `yaml:"command"`
-	// Toss runs the tosser (see Tosser) instead of a command.
+	// Toss runs the tosser (see Tosser) instead of a command: the same as
+	// Run: toss.
 	Toss bool `yaml:"toss"`
+	// Run runs a job (see Jobs) instead of a command.
+	Run string `yaml:"run"`
+	// Action does one of momail's actions instead: "call ADDRESS",
+	// "poll ADDRESS [FLAVOR]", "scan", "mute", "unmute", "reload".
+	Action string `yaml:"action"`
 	// Keep leaves the file in place and runs the command when its time
 	// changes instead, for a semaphore that other programs watch too.
 	Keep bool `yaml:"keep"`
@@ -52,8 +61,76 @@ type ScheduledTask struct {
 	CronSpec string `yaml:"cron_spec"`
 	// Command is the shell command to execute.
 	Command string `yaml:"command"`
-	// Toss runs the tosser (see Tosser) instead of a command.
+	// Toss runs the tosser (see Tosser) instead of a command: the same as
+	// Run: toss.
 	Toss bool `yaml:"toss"`
+	// Run runs a job (see Jobs) instead of a command.
+	Run string `yaml:"run"`
+	// Action does one of momail's actions instead (see Semaphore.Action).
+	Action string `yaml:"action"`
+}
+
+// Job is a command momail runs as one job: one run at a time, requests
+// during a run fold into one more run, and each run is announced (job_started,
+// job_finished) with its result. The API, semaphores, tasks and triggers
+// start it by name. The job named "toss" is the tosser.
+type Job struct {
+	// Command is the shell command. For motoss, give --json: momail then
+	// reads its report.
+	Command string `yaml:"command"`
+	// AfterSession runs the job after every session that received files.
+	AfterSession bool `yaml:"after_session"`
+}
+
+// TossJob is the name of the tosser's job.
+const TossJob = "toss"
+
+// Action is one of momail's own actions, as semaphores, tasks and triggers
+// name them.
+type Action struct {
+	Verb    string // call, poll, scan, mute, unmute, reload
+	Address string // call and poll
+	Flavor  string // poll: crash (default), normal, direct, hold
+}
+
+func (a Action) String() string {
+	return strings.TrimSpace(strings.Join([]string{a.Verb, a.Address, a.Flavor}, " "))
+}
+
+// ParseAction reads an action: "call 2:5083/444", "poll 2:5083/444 normal",
+// "scan", "mute", "unmute", "reload". zone completes addresses without one.
+func ParseAction(s string, zone uint16) (Action, error) {
+	f := strings.Fields(s)
+	if len(f) == 0 {
+		return Action{}, fmt.Errorf("empty action")
+	}
+	a := Action{Verb: strings.ToLower(f[0])}
+	switch a.Verb {
+	case "scan", "mute", "unmute", "reload":
+		if len(f) != 1 {
+			return Action{}, fmt.Errorf("action %q takes no arguments", a.Verb)
+		}
+	case "call", "poll":
+		if len(f) < 2 || (a.Verb == "call" && len(f) > 2) || len(f) > 3 {
+			return Action{}, fmt.Errorf("action %q needs an address%s", a.Verb, map[bool]string{true: " and maybe a flavor", false: ""}[a.Verb == "poll"])
+		}
+		addr, err := ftn.ParseFidoAddress(f[1], zone)
+		if err != nil {
+			return Action{}, fmt.Errorf("action %q: %v", s, err)
+		}
+		a.Address = addr.String()
+		if len(f) == 3 {
+			a.Flavor = strings.ToLower(f[2])
+			switch a.Flavor {
+			case "crash", "normal", "direct", "hold":
+			default:
+				return Action{}, fmt.Errorf("action %q: flavor must be crash, normal, direct or hold", s)
+			}
+		}
+	default:
+		return Action{}, fmt.Errorf("unknown action %q (call, poll, scan, mute, unmute, reload)", f[0])
+	}
+	return a, nil
 }
 
 // Tosser is the program that processes mail, run as one job: after
@@ -186,8 +263,11 @@ type Config struct {
 	// Semaphores holds commands to run when a file appears.
 	Semaphores []Semaphore `yaml:"semaphores"`
 
-	// Tosser runs the tosser as one job (optional).
+	// Tosser runs the tosser as one job (optional): the job named "toss".
 	Tosser *Tosser `yaml:"tosser"`
+
+	// Jobs are commands run as jobs, by name (optional).
+	Jobs map[string]*Job `yaml:"jobs"`
 
 	// ParsedAddress is the parsed version of the Address field.
 	// It is not loaded from yaml directly.
@@ -276,29 +356,6 @@ func Load(path string) (*Config, error) {
 		cfg.LogMaxSize = 0
 	}
 
-	tosser := cfg.Tosser != nil && cfg.Tosser.Command != ""
-	if cfg.Tosser != nil && cfg.Tosser.Command == "" {
-		return nil, fmt.Errorf("tosser needs a 'command'")
-	}
-	for i, s := range cfg.Semaphores {
-		switch {
-		case s.Path == "":
-			return nil, fmt.Errorf("semaphore %d needs a 'path'", i+1)
-		case (s.Command == "") == !s.Toss:
-			return nil, fmt.Errorf("semaphore %d needs either 'command' or 'toss: true'", i+1)
-		case s.Toss && !tosser:
-			return nil, fmt.Errorf("semaphore %d has 'toss: true' but no tosser is configured", i+1)
-		}
-	}
-	for i, t := range cfg.Tasks {
-		switch {
-		case (t.Command == "") == !t.Toss:
-			return nil, fmt.Errorf("task %d needs either 'command' or 'toss: true'", i+1)
-		case t.Toss && !tosser:
-			return nil, fmt.Errorf("task %d has 'toss: true' but no tosser is configured", i+1)
-		}
-	}
-
 	// The primary address for the mailer must contain a zone.
 	if !strings.Contains(cfg.Address, ":") {
 		return nil, fmt.Errorf("config 'address' must include a zone")
@@ -322,5 +379,97 @@ func Load(path string) (*Config, error) {
 		cfg.Links[i].ParsedAddress = addr
 	}
 
+	if err := cfg.checkJobs(); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
+}
+
+// checkJobs folds the tosser into the jobs (as "toss"), and checks that
+// every semaphore, task and trigger does one thing that exists.
+func (cfg *Config) checkJobs() error {
+	if cfg.Tosser != nil {
+		if cfg.Tosser.Command == "" {
+			return fmt.Errorf("tosser needs a 'command'")
+		}
+		if _, ok := cfg.Jobs[TossJob]; ok {
+			return fmt.Errorf("both 'tosser' and 'jobs.%s' are set: give one", TossJob)
+		}
+		if cfg.Jobs == nil {
+			cfg.Jobs = map[string]*Job{}
+		}
+		cfg.Jobs[TossJob] = &Job{Command: cfg.Tosser.Command, AfterSession: cfg.Tosser.AfterSession}
+	}
+	for name, j := range cfg.Jobs {
+		switch {
+		case name == "" || strings.ContainsAny(name, " \t/"):
+			return fmt.Errorf("job %q: a job's name is one word", name)
+		case j == nil || j.Command == "":
+			return fmt.Errorf("job %q needs a 'command'", name)
+		}
+	}
+	zone := uint16(0)
+	if cfg.ParsedAddress != nil {
+		zone = cfg.ParsedAddress.Zone
+	}
+	// one checks that exactly one of command, run (or toss) and action is
+	// given, and that a job or action named exists.
+	one := func(what string, command, run, action string, toss bool) error {
+		if toss {
+			if run != "" && run != TossJob {
+				return fmt.Errorf("%s has both 'toss: true' and 'run'", what)
+			}
+			run = TossJob
+		}
+		n := 0
+		for _, v := range []string{command, run, action} {
+			if v != "" {
+				n++
+			}
+		}
+		if n != 1 {
+			return fmt.Errorf("%s needs one of 'command', 'run' (or 'toss: true') and 'action'", what)
+		}
+		if run != "" {
+			if _, ok := cfg.Jobs[run]; !ok {
+				if run == TossJob {
+					return fmt.Errorf("%s runs the tosser, but no tosser is configured ('tosser' or 'jobs.%s')", what, TossJob)
+				}
+				return fmt.Errorf("%s runs job %q, which is not in 'jobs'", what, run)
+			}
+		}
+		if action != "" {
+			if _, err := ParseAction(action, zone); err != nil {
+				return fmt.Errorf("%s: %v", what, err)
+			}
+		}
+		return nil
+	}
+	for i := range cfg.Semaphores {
+		s := &cfg.Semaphores[i]
+		if s.Path == "" {
+			return fmt.Errorf("semaphore %d needs a 'path'", i+1)
+		}
+		if err := one(fmt.Sprintf("semaphore %d", i+1), s.Command, s.Run, s.Action, s.Toss); err != nil {
+			return err
+		}
+		if s.Toss {
+			s.Run = TossJob
+		}
+	}
+	for i := range cfg.Tasks {
+		t := &cfg.Tasks[i]
+		if err := one(fmt.Sprintf("task %d", i+1), t.Command, t.Run, t.Action, t.Toss); err != nil {
+			return err
+		}
+		if t.Toss {
+			t.Run = TossJob
+		}
+	}
+	for i, t := range cfg.Triggers {
+		if err := one(fmt.Sprintf("trigger %d", i+1), t.Command, t.Run, t.Action, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }

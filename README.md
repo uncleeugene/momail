@@ -29,6 +29,7 @@ MoMail is a fresh take on the classic FTN mailer, designed for the modern age. B
     *   **Cron Scheduler:** Built-in cron-like scheduler to run maintenance scripts or polls.
     *   **File Triggers:** Execute external commands automatically when specific files (like `*.pkt` or `*.tic`) are received.
     *   **Semaphores:** Run a command when another program creates a file, as BinkleyTerm-style mailers did. An editor such as moread asks for its mail to be scanned and sent this way, and it goes out at once.
+    *   **Jobs:** named commands (`jobs`) that semaphores, tasks, triggers, the API (`run`) and moread's Run buttons start by name, one run at a time, with the result announced. Semaphores, tasks and triggers can also do momail's own actions (`call`, `poll`, `scan`, `mute`, `unmute`, `reload`) without a shell command.
     *   **Tosser as one job:** momail runs the tosser (e.g. `motoss toss --json scan`) after sessions that brought files, and when a semaphore, a task or the API asks. Requests during a run fold into one more run. With motoss's `--json` report, momail knows what each run did.
     *   **Event stream for programs:** `GET /api/stream` (Server-Sent Events) announces sessions starting and ending and the tosser's runs, so an editor such as moread can show "Tossing… → Calling 2:5083/444… → Sent".
 *   **Observability:**
