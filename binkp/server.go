@@ -6,8 +6,8 @@ import (
 	"log"
 	"net"
 
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/logutil"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/logutil"
 )
 
 // Serve starts the BinkP TCP listener and blocks.

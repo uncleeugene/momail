@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/ftn"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/ftn"
 )
 
 // QueuedFile is one file waiting to be sent to a node.

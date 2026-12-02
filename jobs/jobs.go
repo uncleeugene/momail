@@ -21,9 +21,9 @@ import (
 	"sync"
 	"time"
 
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/logutil"
-	"uncleeugene.kz/momail/monitor"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/logutil"
+	"github.com/uncleeugene/momail/monitor"
 )
 
 // ErrUnknown is returned for a job that is not configured.

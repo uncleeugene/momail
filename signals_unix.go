@@ -10,7 +10,7 @@ import (
 	"sync"
 	"syscall"
 
-	"uncleeugene.kz/momail/logutil"
+	"github.com/uncleeugene/momail/logutil"
 )
 
 func setupSignalHandler(ctx context.Context, wg *sync.WaitGroup, reloadChan chan<- struct{}) {

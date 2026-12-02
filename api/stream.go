@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"uncleeugene.kz/momail/monitor"
+	"github.com/uncleeugene/momail/monitor"
 )
 
 // handleStream sends what happens, as Server-Sent Events, for programs

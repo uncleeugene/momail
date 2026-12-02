@@ -5,10 +5,10 @@ import (
 	"os/exec"
 
 	"github.com/robfig/cron/v3"
-	"uncleeugene.kz/momail/actions"
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/jobs"
-	"uncleeugene.kz/momail/logutil"
+	"github.com/uncleeugene/momail/actions"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/jobs"
+	"github.com/uncleeugene/momail/logutil"
 )
 
 // Start initializes and starts the cron scheduler with tasks from the config.

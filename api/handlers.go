@@ -10,10 +10,10 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"uncleeugene.kz/momail/binkp"
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/monitor"
-	"uncleeugene.kz/momail/scheduler"
+	"github.com/uncleeugene/momail/binkp"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/monitor"
+	"github.com/uncleeugene/momail/scheduler"
 )
 
 func queryInt(r *http.Request, name string, def, min, max int) int {

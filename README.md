@@ -52,26 +52,29 @@ MoMail is a fresh take on the classic FTN mailer, designed for the modern age. B
 
 ### Installation
 
-1.  **Clone the repository:**
+1.  **Get the binary.** Download a zip for your system from the
+    [releases](https://github.com/uncleeugene/momail/releases), or install
+    with Go:
+    ```bash
+    go install github.com/uncleeugene/momail@latest
+    ```
+    Or build from a clone:
     ```bash
     git clone https://github.com/uncleeugene/momail.git
     cd momail
-    ```
-
-2.  **Build the binary:**
-    ```bash
     go build -o momail .
     ```
 
-3.  **Configure:**
-    Copy the distribution config and edit it with your details.
+2.  **Configure:**
+    Copy the distribution config (`config.yaml.dist`, in the zips and the
+    clone) and edit it with your details.
     ```bash
     mkdir -p run/config run/logs run/inbound run/outbound
     cp config.yaml.dist run/config/config.yaml
     nano run/config/config.yaml
     ```
 
-4.  **Run:**
+3.  **Run:**
     ```bash
     ./momail -c run/config/config.yaml
     ```

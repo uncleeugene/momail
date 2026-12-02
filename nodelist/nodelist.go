@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"uncleeugene.kz/momail/ftn"
+	"github.com/uncleeugene/momail/ftn"
 )
 
 // Node represents a node entry in the nodelist.
