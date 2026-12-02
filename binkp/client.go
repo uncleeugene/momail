@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/logutil"
-	"uncleeugene.kz/momail/monitor"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/logutil"
+	"github.com/uncleeugene/momail/monitor"
 )
 
 // Dial initiates a BinkP connection to a remote link.

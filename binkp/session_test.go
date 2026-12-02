@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/ftn"
-	"uncleeugene.kz/momail/monitor"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/ftn"
+	"github.com/uncleeugene/momail/monitor"
 )
 
 // peer is a minimal, strict binkp peer used to check what momail sends and

@@ -14,12 +14,12 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
-	"uncleeugene.kz/momail/binkp"
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/ftn"
-	"uncleeugene.kz/momail/logutil"
-	"uncleeugene.kz/momail/monitor"
-	"uncleeugene.kz/momail/nodelist"
+	"github.com/uncleeugene/momail/binkp"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/ftn"
+	"github.com/uncleeugene/momail/logutil"
+	"github.com/uncleeugene/momail/monitor"
+	"github.com/uncleeugene/momail/nodelist"
 )
 
 var triggerScan = make(chan string, 1)

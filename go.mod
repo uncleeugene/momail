@@ -1,4 +1,4 @@
-module uncleeugene.kz/momail
+module github.com/uncleeugene/momail
 
 go 1.25.6
 

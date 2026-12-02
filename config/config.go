@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/uncleeugene/momail/ftn"
 	"gopkg.in/yaml.v3"
-	"uncleeugene.kz/momail/ftn"
 )
 
 // Link defines a configuration for a remote system.

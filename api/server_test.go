@@ -14,11 +14,11 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/ftn"
-	"uncleeugene.kz/momail/jobs"
-	"uncleeugene.kz/momail/logstream"
-	"uncleeugene.kz/momail/monitor"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/ftn"
+	"github.com/uncleeugene/momail/jobs"
+	"github.com/uncleeugene/momail/logstream"
+	"github.com/uncleeugene/momail/monitor"
 )
 
 func testConfig(t *testing.T, token string) *config.Config {

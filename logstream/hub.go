@@ -6,7 +6,7 @@ import (
 	"sync"
 
 	"github.com/gorilla/websocket"
-	"uncleeugene.kz/momail/logutil"
+	"github.com/uncleeugene/momail/logutil"
 )
 
 var upgrader = websocket.Upgrader{

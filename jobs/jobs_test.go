@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/monitor"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/monitor"
 )
 
 // report is what motoss --json prints, shortened.

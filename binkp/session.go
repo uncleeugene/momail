@@ -20,10 +20,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/ftn"
-	"uncleeugene.kz/momail/logutil"
-	"uncleeugene.kz/momail/monitor"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/ftn"
+	"github.com/uncleeugene/momail/logutil"
+	"github.com/uncleeugene/momail/monitor"
 )
 
 // BinkP Commands (v1.0+)

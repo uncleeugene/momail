@@ -19,10 +19,10 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
-	"uncleeugene.kz/momail/actions"
-	"uncleeugene.kz/momail/config"
-	"uncleeugene.kz/momail/jobs"
-	"uncleeugene.kz/momail/logutil"
+	"github.com/uncleeugene/momail/actions"
+	"github.com/uncleeugene/momail/config"
+	"github.com/uncleeugene/momail/jobs"
+	"github.com/uncleeugene/momail/logutil"
 )
 
 // PollInterval is how often semaphores are looked at besides events.
