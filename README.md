@@ -22,6 +22,7 @@ MoMail is a fresh take on the classic FTN mailer, designed for the modern age. B
     *   Standard Binkley-style outbound directory structure (BSO).
     *   Supports 4D addressing (Zone:Net/Node.Point).
     *   Automatic outbound scanning using file system notifications.
+*   **Tor and I2P:** calls to `.onion` and `.i2p` hosts go through Tor's or i2pd's SOCKS proxy (`tor_proxy`, `i2p_proxy`), and any link can be sent through one (`proxy`). The proxy resolves the name, so nothing is looked up locally. To be called over Tor or I2P, point a hidden service or an i2pd server tunnel at momail's BinkP port.
 *   **Flexible Lookup:**
     *   DNS-based address resolution (binkp.net).
     *   Legacy Nodelist support (compiles and uses raw nodelists).

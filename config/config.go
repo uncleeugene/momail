@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,12 @@ type Link struct {
 	Password     string `yaml:"password"`
 	WorkingTime  string `yaml:"working_time"`
 	LookupMethod string `yaml:"lookup_method"`
+
+	// Proxy is how calls to this link go: "tor" (through tor_proxy), "i2p"
+	// (through i2p_proxy), "none" (directly), or a SOCKS5 proxy's
+	// host:port. Default: Tor for .onion hosts, I2P for .i2p hosts,
+	// directly for the rest.
+	Proxy string `yaml:"proxy"`
 
 	// ParsedAddress is the parsed version of the Address field.
 	// It is not loaded from yaml directly.
@@ -221,6 +228,18 @@ type Config struct {
 	// DialTimeout is the timeout in seconds for establishing an outgoing connection (default: 20)
 	DialTimeout int `yaml:"dial_timeout"`
 
+	// TorProxy is Tor's SOCKS port (host:port, e.g. 127.0.0.1:9050), for
+	// calls to .onion hosts and links with proxy: tor. Default: none.
+	TorProxy string `yaml:"tor_proxy"`
+
+	// I2PProxy is i2pd's SOCKS proxy (host:port, e.g. 127.0.0.1:4447), for
+	// calls to .i2p hosts and links with proxy: i2p. Default: none.
+	I2PProxy string `yaml:"i2p_proxy"`
+
+	// ProxyDialTimeout is the timeout in seconds for a call through a proxy
+	// (Tor and I2P take a while to build a path; default: 120).
+	ProxyDialTimeout int `yaml:"proxy_dial_timeout"`
+
 	// MaxDialAttempts is the number of failed attempts before suspending a node (default: 3)
 	MaxDialAttempts int `yaml:"max_dial_attempts"`
 
@@ -338,6 +357,18 @@ func Load(path string) (*Config, error) {
 		cfg.DialTimeout = 20
 	}
 
+	if cfg.ProxyDialTimeout == 0 {
+		cfg.ProxyDialTimeout = 120
+	}
+	for name, p := range map[string]string{"tor_proxy": cfg.TorProxy, "i2p_proxy": cfg.I2PProxy} {
+		if p == "" {
+			continue
+		}
+		if _, _, err := net.SplitHostPort(p); err != nil {
+			return nil, fmt.Errorf("%s: %q is not host:port", name, p)
+		}
+	}
+
 	if cfg.MaxDialAttempts == 0 {
 		cfg.MaxDialAttempts = 3
 	}
@@ -379,12 +410,50 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("could not parse address for link %s: %w", cfg.Links[i].Address, err)
 		}
 		cfg.Links[i].ParsedAddress = addr
+		if err := cfg.checkProxy(&cfg.Links[i]); err != nil {
+			return nil, fmt.Errorf("link %s: %w", cfg.Links[i].Address, err)
+		}
 	}
 
 	if err := cfg.checkJobs(); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
+}
+
+// checkProxy checks a link's proxy setting, and that a .onion or .i2p host
+// has its proxy.
+func (cfg *Config) checkProxy(l *Link) error {
+	kind := strings.ToLower(l.Proxy)
+	host := strings.ToLower(l.Host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(host, ".")
+	if kind == "" {
+		switch {
+		case strings.HasSuffix(host, ".onion"):
+			kind = "tor"
+		case strings.HasSuffix(host, ".i2p"):
+			kind = "i2p"
+		}
+	}
+	switch kind {
+	case "", "none":
+	case "tor":
+		if cfg.TorProxy == "" {
+			return fmt.Errorf("calls go through Tor: set tor_proxy (Tor's SOCKS port, e.g. 127.0.0.1:9050)")
+		}
+	case "i2p":
+		if cfg.I2PProxy == "" {
+			return fmt.Errorf("calls go through I2P: set i2p_proxy (i2pd's SOCKS proxy, e.g. 127.0.0.1:4447)")
+		}
+	default:
+		if _, _, err := net.SplitHostPort(strings.TrimPrefix(l.Proxy, "socks5://")); err != nil {
+			return fmt.Errorf("proxy: %q is not tor, i2p, none or a SOCKS5 proxy's host:port", l.Proxy)
+		}
+	}
+	return nil
 }
 
 // checkJobs folds the tosser into the jobs (as "toss"), and checks that

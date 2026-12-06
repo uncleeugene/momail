@@ -117,6 +117,17 @@ rescan_period: 60
 # Timeout (in seconds) for establishing an outgoing TCP connection.
 dial_timeout: 20
 
+# Tor and I2P. Calls to .onion hosts go through Tor's SOCKS port, calls to
+# .i2p hosts through i2pd's SOCKS proxy; a link's "proxy" can send any
+# link through one (see links). The proxy looks the name up, never momail.
+# To be called over Tor or I2P, point a hidden service (or an i2pd server
+# tunnel) at momail's port: momail needs nothing for that.
+#tor_proxy: "127.0.0.1:9050"
+#i2p_proxy: "127.0.0.1:4447"
+# Timeout (in seconds) for a call through a proxy: building a path takes a
+# while. Default: 120.
+#proxy_dial_timeout: 120
+
 # Number of failed dial attempts before a node is temporarily suspended (put on hold).
 max_dial_attempts: 3
 
@@ -183,6 +194,13 @@ links:
   # Example Link 2: Another link with restricted calling hours
   # - address: "2:123/999"
   #   host: "192.168.1.50"
+  # A link reached over Tor (tor_proxy above). "proxy" can also be "i2p",
+  # "none" (call directly), or a SOCKS5 proxy's "host:port"; by default
+  # .onion hosts go through Tor, .i2p hosts through I2P.
+  # - address: "2:5020/100"
+  #   host: "abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion"
+  #   password: "secret"
+  #   proxy: "tor"
   #   password: "another_secret"
   #   working_time: "23:00-06:00"
 
