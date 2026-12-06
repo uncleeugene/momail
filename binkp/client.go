@@ -19,10 +19,17 @@ func Dial(cfg *config.Config, link *config.Link) error {
 		host = net.JoinHostPort(strings.Trim(host, "[]"), "24554")
 	}
 
-	log.Println(logutil.Info("Dialing %s (%s)...", link.Address, host))
-	timeout := time.Duration(cfg.DialTimeout) * time.Second
 	started := time.Now()
-	conn, err := net.DialTimeout("tcp", host, timeout)
+	r, err := routeFor(cfg, link, host)
+	var conn net.Conn
+	if err == nil {
+		if r.proxy == "" {
+			log.Println(logutil.Info("Dialing %s (%s)...", link.Address, host))
+		} else {
+			log.Println(logutil.Info("Dialing %s (%s, %s)...", link.Address, host, r))
+		}
+		conn, err = dial(r, host)
+	}
 	if err != nil {
 		err = fmt.Errorf("failed to connect to %s: %w", host, err)
 		// No session starts, so record the failed call in the history here.

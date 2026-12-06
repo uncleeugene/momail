@@ -168,3 +168,55 @@ func TestFind(t *testing.T) {
 		t.Errorf("MOMAIL_CONFIG: %q", p)
 	}
 }
+
+func TestProxySettings(t *testing.T) {
+	write := func(body string) string {
+		p := t.TempDir() + "/config.yaml"
+		if err := os.WriteFile(p, []byte("address: 2:5083/85\n"+body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	good := []string{
+		"tor_proxy: 127.0.0.1:9050\nlinks:\n  - {address: 2:5083/444, host: abcd.onion}\n",
+		"i2p_proxy: 127.0.0.1:4447\nlinks:\n  - {address: 2:5083/444, host: abcd.b32.i2p:24554}\n",
+		"links:\n  - {address: 2:5083/444, host: abcd.onion, proxy: 10.0.0.1:1080}\n",
+		"links:\n  - {address: 2:5083/444, host: example.org, proxy: none}\n",
+	}
+	for _, g := range good {
+		cfg, err := Load(write(g))
+		if err != nil {
+			t.Errorf("%s: %v", g, err)
+		} else if cfg.ProxyDialTimeout != 120 {
+			t.Errorf("proxy_dial_timeout default: %d", cfg.ProxyDialTimeout)
+		}
+	}
+	bad := map[string]string{
+		"links:\n  - {address: 2:5083/444, host: abcd.onion}\n":               "tor_proxy",
+		"links:\n  - {address: 2:5083/444, host: example.org, proxy: tor}\n":  "tor_proxy",
+		"links:\n  - {address: 2:5083/444, host: abcd.i2p}\n":                 "i2p_proxy",
+		"links:\n  - {address: 2:5083/444, host: example.org, proxy: tour}\n": "not tor, i2p",
+		"tor_proxy: localhost\n": "not host:port",
+	}
+	for b, want := range bad {
+		if _, err := Load(write(b)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", b, err, want)
+		}
+	}
+}
+
+// In node.yaml the proxies are mailer settings, and a link's proxy goes in
+// its mailer block.
+func TestProxyInNode(t *testing.T) {
+	body := strings.Replace(nodeYAML, "    mailer: {host: other.example.org, password: session-only}",
+		"    mailer: {host: abcd.onion, password: session-only}", 1)
+	body = strings.Replace(body, "    mailer: {host: fido.example.org}", "    mailer: {host: fido.example.org, proxy: tor}", 1)
+	body = strings.Replace(body, "mailer:\n  port: 24555", "mailer:\n  port: 24555\n  tor_proxy: tor:9050\n  proxy_dial_timeout: 90", 1)
+	c, err := Load(writeNode(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TorProxy != "tor:9050" || c.ProxyDialTimeout != 90 || c.Links[0].Proxy != "tor" || c.Links[1].Host != "abcd.onion" {
+		t.Errorf("proxies from node.yaml: %q %d %+v", c.TorProxy, c.ProxyDialTimeout, c.Links)
+	}
+}
