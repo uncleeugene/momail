@@ -81,10 +81,11 @@ or two more; Hydra, a few; the scheduler and nodelist side, one or two.
 
 ## Done
 
-### The `bbs` section (node configuration 1.1)
+### The `bbs` section (node configuration 1.1, momail 0.8.3-alpha)
 
 momail accepts avocado's `bbs` section in `node.yaml` and leaves it alone
-(motoss's spec, 3.4). Not released yet.
+(motoss's spec, 3.4). Released with momail
+0.8.3-alpha, motoss 0.4.2 and moread 0.6.4; monode builds them.
 
 ### `tls_announce_port` (momail 0.8.2-alpha)
 
