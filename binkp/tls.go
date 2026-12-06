@@ -39,6 +39,17 @@ import (
 	"github.com/uncleeugene/momail/logutil"
 )
 
+// announcedTLSPort is the TLS port momail tells others about: 0 for none.
+func announcedTLSPort(cfg *config.Config) int {
+	if cfg.TLSPort <= 0 || cfg.TLSAnnouncePort < 0 {
+		return 0
+	}
+	if cfg.TLSAnnouncePort > 0 {
+		return cfg.TLSAnnouncePort
+	}
+	return cfg.TLSPort
+}
+
 // DefaultTLSPort is the usual binkps port.
 const DefaultTLSPort = 24553
 
@@ -440,7 +451,11 @@ func ServeTLS(ctx context.Context, cfg *config.Config) error {
 		ln.Close()
 	}()
 	if leaf, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
-		log.Println(logutil.Info("BinkP over TLS listening on %s (certificate %s)", addr, short(fingerprint(leaf.Raw))))
+		ann := "announced as port " + strconv.Itoa(announcedTLSPort(cfg))
+		if announcedTLSPort(cfg) == 0 {
+			ann = "not announced"
+		}
+		log.Println(logutil.Info("BinkP over TLS listening on %s (certificate %s, %s)", addr, short(fingerprint(leaf.Raw)), ann))
 	}
 	for {
 		conn, err := ln.Accept()

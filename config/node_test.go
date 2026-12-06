@@ -242,7 +242,8 @@ func TestTLSSettings(t *testing.T) {
 	for b, want := range map[string]string{
 		"links:\n  - {address: 2:5083/444, host: a.example, tls: yes}\n":        "not pinned",
 		"links:\n  - {address: 2:5083/444, host: a.example, tls_port: 70000}\n": "not a port",
-		"tls_port: -1\n": "not a port",
+		"tls_port: -1\n":          "not a port",
+		"tls_announce_port: -2\n": "not a port",
 	} {
 		if _, err := Load(write(b)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", b, err)

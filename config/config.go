@@ -244,6 +244,13 @@ type Config struct {
 	// call it over TLS from then on. Default: 0, no TLS.
 	TLSPort int `yaml:"tls_port"`
 
+	// TLSAnnouncePort is the TLS port momail announces, when others reach
+	// tls_port at another number (a port mapping, a router forwarding
+	// 443). -1 announces nothing: momail answers TLS, but other momails
+	// learn nothing (they call it over TLS only when told to). Default: 0,
+	// tls_port.
+	TLSAnnouncePort int `yaml:"tls_announce_port"`
+
 	// TLSCert and TLSKey are the certificate and key (PEM) for tls_port.
 	// When neither file exists, momail makes a self-signed pair there.
 	// Default: momail-tls.crt and momail-tls.key next to log_file.
@@ -396,6 +403,9 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.TLSPort < 0 || cfg.TLSPort > 65535 {
 		return nil, fmt.Errorf("tls_port: %d is not a port", cfg.TLSPort)
+	}
+	if cfg.TLSAnnouncePort < -1 || cfg.TLSAnnouncePort > 65535 {
+		return nil, fmt.Errorf("tls_announce_port: %d is not a port (-1 announces none)", cfg.TLSAnnouncePort)
 	}
 
 	if cfg.ProxyDialTimeout == 0 {
