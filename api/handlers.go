@@ -55,6 +55,7 @@ type LinkInfo struct {
 	Stats        monitor.NodeStat    `json:"stats"`
 	Queue        *monitor.QueueEntry `json:"queue,omitempty"`
 	Active       bool                `json:"active"`
+	TLS          binkp.LinkTLS       `json:"tls"`
 }
 
 func handleLinks(w http.ResponseWriter, r *http.Request, cfg *config.Config) {
@@ -77,6 +78,7 @@ func handleLinks(w http.ResponseWriter, r *http.Request, cfg *config.Config) {
 			WorkingTime:  l.WorkingTime,
 			Stats:        stat,
 			Active:       monitor.IsNodeActive(addr),
+			TLS:          binkp.TLSOf(cfg, &l),
 		}
 		if q, ok := queue[addr]; ok {
 			li.Queue = &q

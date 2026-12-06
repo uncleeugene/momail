@@ -52,8 +52,8 @@ type TLSPeer struct {
 	// Pin is the SHA-256 of the link's certificate (hex), kept from the
 	// first TLS call that ended in a checked session.
 	Pin       string    `json:"pin,omitempty"`
-	LearnedAt time.Time `json:"learned_at,omitempty"`
-	PinnedAt  time.Time `json:"pinned_at,omitempty"`
+	LearnedAt time.Time `json:"learned_at,omitzero"`
+	PinnedAt  time.Time `json:"pinned_at,omitzero"`
 }
 
 // tlsStore keeps TLSPeer per link address in a JSON file (tls_state).
@@ -62,7 +62,8 @@ type tlsStore struct {
 	path  string
 	peers map[string]TLSPeer
 	err   error     // why the file could not be read, if it could not
-	mtime time.Time // of the file when read: a newer one is read again
+	mtime time.Time // of the file when read: a changed one is read again
+	size  int64
 }
 
 var (
@@ -91,10 +92,10 @@ func (s *tlsStore) refresh() {
 	}
 	fi, err := os.Stat(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		s.peers, s.err, s.mtime = map[string]TLSPeer{}, nil, time.Time{}
+		s.peers, s.err, s.mtime, s.size = map[string]TLSPeer{}, nil, time.Time{}, 0
 		return
 	}
-	if err == nil && fi.ModTime().Equal(s.mtime) && s.err == nil {
+	if err == nil && fi.ModTime().Equal(s.mtime) && fi.Size() == s.size && s.err == nil {
 		return
 	}
 	peers := map[string]TLSPeer{}
@@ -108,7 +109,7 @@ func (s *tlsStore) refresh() {
 		s.err = err
 		return
 	}
-	s.peers, s.err, s.mtime = peers, nil, fi.ModTime()
+	s.peers, s.err, s.mtime, s.size = peers, nil, fi.ModTime(), fi.Size()
 }
 
 func (s *tlsStore) get(addr string) TLSPeer {
@@ -130,6 +131,27 @@ func (s *tlsStore) update(addr string, fn func(*TLSPeer)) error {
 	p := s.peers[addr]
 	fn(&p)
 	s.peers[addr] = p
+	return s.save()
+}
+
+// remove forgets a peer and writes the file. It reports whether there
+// was anything to forget.
+func (s *tlsStore) remove(addr string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refresh()
+	if s.err != nil {
+		return false, s.err
+	}
+	if _, ok := s.peers[addr]; !ok {
+		return false, nil
+	}
+	delete(s.peers, addr)
+	return true, s.save()
+}
+
+// save writes the file. Called with mu held.
+func (s *tlsStore) save() error {
 	if s.path == "" {
 		return nil
 	}
@@ -148,9 +170,68 @@ func (s *tlsStore) update(addr string, fn func(*TLSPeer)) error {
 		return err
 	}
 	if fi, err := os.Stat(s.path); err == nil {
-		s.mtime = fi.ModTime()
+		s.mtime, s.size = fi.ModTime(), fi.Size()
 	}
 	return nil
+}
+
+// LinkTLS is what momail knows and does about a link's TLS, for the
+// dashboard.
+type LinkTLS struct {
+	// Mode is the link's tls setting: auto, pinned, verified or off.
+	Mode string `json:"mode"`
+	// Port is where the next call goes over TLS; 0 for a plain call.
+	Port int `json:"port,omitempty"`
+	// Announced is the TLS port the link announced in a session, learned
+	// (auto mode only acts on it).
+	Announced int        `json:"announced,omitempty"`
+	LearnedAt *time.Time `json:"learned_at,omitzero"`
+	// Pin is the SHA-256 of the certificate pinned for the link (hex).
+	Pin      string     `json:"pin,omitempty"`
+	PinnedAt *time.Time `json:"pinned_at,omitzero"`
+	// Error is why tls_state could not be read, if it could not.
+	Error string `json:"error,omitempty"`
+}
+
+// TLSOf tells what momail knows about a link's TLS.
+func TLSOf(cfg *config.Config, link *config.Link) LinkTLS {
+	st := store(cfg.TLSState)
+	st.mu.Lock()
+	st.refresh()
+	peer, err := st.peers[linkAddr(link)], st.err
+	st.mu.Unlock()
+	t := LinkTLS{Mode: strings.ToLower(link.TLS), Announced: peer.Port, Pin: peer.Pin}
+	if t.Mode == "" {
+		t.Mode = "auto"
+	}
+	if err != nil {
+		t.Error = err.Error()
+	}
+	if !peer.LearnedAt.IsZero() {
+		at := peer.LearnedAt
+		t.LearnedAt = &at
+	}
+	if !peer.PinnedAt.IsZero() {
+		at := peer.PinnedAt
+		t.PinnedAt = &at
+	}
+	t.Port = tlsFor(cfg, link).port
+	return t
+}
+
+// ForgetTLS forgets the TLS port a link announced and the certificate
+// pinned for it: a link in auto mode is called plain again until it
+// announces TLS anew, and the next TLS call pins whatever certificate the
+// link has then. It reports whether there was anything to forget.
+func ForgetTLS(cfg *config.Config, addr string) (bool, error) {
+	return store(cfg.TLSState).remove(addr)
+}
+
+func linkAddr(link *config.Link) string {
+	if link.ParsedAddress != nil {
+		return link.ParsedAddress.String()
+	}
+	return link.Address
 }
 
 // fingerprint is the SHA-256 of a certificate, hex.
@@ -173,11 +254,7 @@ func tlsFor(cfg *config.Config, link *config.Link) tlsCall {
 	if mode == "off" {
 		return tlsCall{}
 	}
-	addr := link.Address
-	if link.ParsedAddress != nil {
-		addr = link.ParsedAddress.String()
-	}
-	peer := store(cfg.TLSState).get(addr)
+	peer := store(cfg.TLSState).get(linkAddr(link))
 	if mode == "" {
 		if peer.Port == 0 {
 			return tlsCall{} // nothing announced: plain
@@ -324,10 +401,7 @@ func (s *Session) rememberTLS() {
 		return
 	}
 	link := s.activeLink
-	addr := link.Address
-	if link.ParsedAddress != nil {
-		addr = link.ParsedAddress.String()
-	}
+	addr := linkAddr(link)
 	st := store(s.config.TLSState)
 	peer := st.get(addr)
 	if s.remoteTLSPort > 0 && link.TLS == "" && peer.Port != s.remoteTLSPort {
