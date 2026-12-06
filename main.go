@@ -32,7 +32,7 @@ import (
 	"github.com/urfave/cli/v2"
 )
 
-const Version = "0.8.2-alpha"
+const Version = "0.8.3-alpha"
 
 // ansiStrippingWriter is an io.Writer that strips ANSI escape codes
 // before writing to the underlying writer.
