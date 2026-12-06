@@ -129,6 +129,11 @@ func TestProjectionIgnoresOtherSections(t *testing.T) {
 	if !bytes.Equal(before, after) {
 		t.Error("a change to the tosser section changed momail's settings")
 	}
+	// Nor does avocado's section.
+	os.WriteFile(p, []byte(nodeYAML+"bbs:\n  telnet_listen: \":2323\"\n  levels: {10: {minutes_per_day: 60}}\n"), 0o600)
+	if after, err = Projection(p); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the bbs section changed momail's settings: %v", err)
+	}
 	// A change to momail's own section does change them.
 	os.WriteFile(p, []byte(strings.Replace(nodeYAML, "port: 24555", "port: 24556", 1)), 0o600)
 	if after, _ = Projection(p); bytes.Equal(before, after) {

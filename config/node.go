@@ -14,11 +14,11 @@ import (
 )
 
 // The node configuration (docs/node-config-spec.md in motoss): one file
-// that momail, motoss and moread read. momail reads node, paths, the links'
+// that momail, motoss, moread and avocado read. momail reads node, paths, the links'
 // mailer blocks and the mailer section, turned into its own layout, which
 // is then loaded as its own file is.
 
-var nodeSections = map[string]bool{"node": true, "paths": true, "links": true, "mailer": true, "tosser": true, "reader": true}
+var nodeSections = map[string]bool{"node": true, "paths": true, "links": true, "mailer": true, "tosser": true, "reader": true, "bbs": true}
 
 // IsNode reports whether data is a node configuration: a top-level "node".
 func IsNode(data []byte) bool {
@@ -42,7 +42,7 @@ func FromNode(data []byte, path string) ([]byte, error) {
 	root := doc.Content[0]
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		if k := root.Content[i].Value; !nodeSections[k] {
-			return nil, fmt.Errorf("line %d: unknown section %q (node, paths, links, mailer, tosser, reader)", root.Content[i].Line, k)
+			return nil, fmt.Errorf("line %d: unknown section %q (node, paths, links, mailer, tosser, reader, bbs)", root.Content[i].Line, k)
 		}
 	}
 	node := valueOf(root, "node")

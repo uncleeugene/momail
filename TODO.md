@@ -39,8 +39,6 @@ things on the live node: monode's TODO.
   only; moread's Mailer dialog polls `/api/mailer` every 2 seconds for the
   file being moved. A progress event on the stream would replace the
   polling (moread's TODO has its side).
-- **For avocado:** accept (and ignore) the `bbs` section in `node.yaml`
-  (avocado's TODO).
 - **Releases are built by hand** (the zips) while GitHub Actions is locked
   by a billing issue on the account; the release workflow fails on every
   tag until it is sorted out in GitHub's settings.
@@ -82,6 +80,11 @@ Estimate: EMSI and ZModem over TCP, a few sessions; serial and Hayes, one
 or two more; Hydra, a few; the scheduler and nodelist side, one or two.
 
 ## Done
+
+### The `bbs` section (node configuration 1.1)
+
+momail accepts avocado's `bbs` section in `node.yaml` and leaves it alone
+(motoss's spec, 3.4). Not released yet.
 
 ### `tls_announce_port` (momail 0.8.2-alpha)
 
