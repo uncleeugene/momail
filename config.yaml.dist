@@ -117,6 +117,21 @@ rescan_period: 60
 # Timeout (in seconds) for establishing an outgoing TCP connection.
 dial_timeout: 20
 
+# BinkP over TLS ("binkps", TLS from the first byte; 24553 by convention,
+# as BinkIT, Mystic and NetBBS use). With tls_port set, momail answers TLS
+# there too, and says so in every session (an OPT word other mailers
+# ignore): a momail calling it then remembers that and calls it over TLS
+# only, pinning its certificate. Default: 0, no TLS.
+#tls_port: 24553
+# The certificate and key (PEM). When neither file exists, momail makes a
+# self-signed pair. Default: momail-tls.crt and .key next to log_file.
+#tls_cert: "./run/logs/momail-tls.crt"
+#tls_key: "./run/logs/momail-tls.key"
+# Where momail keeps the links' TLS: ports they announced, pinned
+# certificates. To accept a link's new certificate, remove its pin here.
+# Default: momail-tls.json next to log_file.
+#tls_state: "./run/logs/momail-tls.json"
+
 # Tor and I2P. Calls to .onion hosts go through Tor's SOCKS port, calls to
 # .i2p hosts through i2pd's SOCKS proxy; a link's "proxy" can send any
 # link through one (see links). The proxy looks the name up, never momail.
@@ -194,6 +209,17 @@ links:
   # Example Link 2: Another link with restricted calling hours
   # - address: "2:123/999"
   #   host: "192.168.1.50"
+  # TLS for a link (see tls_port above): "pinned" (its certificate is kept
+  # on the first call and must not change), "verified" (checked against
+  # the system's certificate authorities and the host name), "off", or
+  # "auto" (the default: plain until the link announces TLS, pinned from
+  # then on). tls_port is the link's TLS port (default: what it announced,
+  # or 24553); host stays its plain address.
+  # - address: "2:5020/200"
+  #   host: "fido.example.net"
+  #   password: "secret"
+  #   tls: "pinned"
+  #   tls_port: 24553
   # A link reached over Tor (tor_proxy above). "proxy" can also be "i2p",
   # "none" (call directly), or a SOCKS5 proxy's "host:port"; by default
   # .onion hosts go through Tor, .i2p hosts through I2P.

@@ -154,6 +154,17 @@ type Session struct {
 	// finalErr is why the session failed, for the monitor.
 	finalErr string
 
+	// TLS: tls describes the connection ("TLS 1.3, pinned"; "" for plain);
+	// tlsMode and tlsFingerprint are a call's mode and the certificate it
+	// got, to pin once the session is checked; remoteTLSPort is the port the
+	// remote announced (OPT BINKPS:port). handshakeOK is set once the
+	// handshake is done.
+	tls            string
+	tlsMode        string
+	tlsFingerprint string
+	remoteTLSPort  int
+	handshakeOK    bool
+
 	// Statistics
 	startTime time.Time
 	// Updated by one goroutine and read by the other (updateMonitor).
@@ -240,6 +251,9 @@ func (s *Session) performHandshake() error {
 			if strings.HasPrefix(data, "CRAM-MD5-") {
 				challenge = data[9:]
 			} else if strings.HasPrefix(data, "OPT ") {
+				if p := parseAnnounce(data); p > 0 {
+					s.remoteTLSPort = p
+				}
 				for _, part := range strings.Fields(data) {
 					if strings.HasPrefix(part, "CRAM-MD5-") {
 						challenge = part[9:]
@@ -402,6 +416,7 @@ func (s *Session) Run() (err error) {
 			s.releaseTemp()
 		}
 		s.executePendingTriggers()
+		s.rememberTLS()
 		s.logSummary(err)
 
 		finalState := "Finished"
@@ -423,6 +438,7 @@ func (s *Session) Run() (err error) {
 	if err = s.performHandshake(); err != nil {
 		return err // The defer will handle logging this error
 	}
+	s.handshakeOK = true
 
 	// Handshake is complete and session is authenticated (or determined to be insecure).
 	// `s.activeLink` is now definitively set if applicable.
@@ -514,9 +530,16 @@ func (s *Session) sendHandshake() error {
 	// First thingo send is MD5 challenge for CRAM-MD5 authentication if the remote supports it.
 	// This is a common extension and allows us to do mutual authentication without sending
 	// passwords in plain text.
+	// Our TLS port, if we answer TLS: other mailers ignore the word.
+	announce := ""
+	if s.config.TLSPort > 0 {
+		announce = fmt.Sprintf(" %s%d", announceWord, s.config.TLSPort)
+	}
 	if !s.isOutgoing {
 		s.ourChallenge = generateChallenge()
-		s.writeCommand(M_NUL, "OPT CRAM-MD5-"+s.ourChallenge)
+		s.writeCommand(M_NUL, "OPT CRAM-MD5-"+s.ourChallenge+announce)
+	} else if announce != "" {
+		s.writeCommand(M_NUL, "OPT"+announce)
 	}
 
 	// M_NUL is used for system info. Format: "KEY Value"
@@ -1724,6 +1747,9 @@ func (s *Session) logSummary(err error) {
 		s.filesReceived.Load(), s.bytesReceived.Load(),
 		s.filesSent.Load(), s.bytesSent.Load(),
 		duration.Round(time.Millisecond))
+	if s.tls != "" {
+		summary += " (" + s.tls + ")"
+	}
 
 	// The main log gets a line per session; the session history
 	// (session_history) keeps each one in full.
@@ -1770,6 +1796,7 @@ func (s *Session) updateMonitor(state, file string, pos, size int64) {
 		EndTime:       endTime,
 		Error:         errText,
 		Secure:        s.secure(),
+		TLS:           s.tls,
 		FilesSent:     int(s.filesSent.Load()),
 		BytesSent:     s.bytesSent.Load(),
 		FilesReceived: int(s.filesReceived.Load()),

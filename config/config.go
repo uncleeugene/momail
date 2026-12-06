@@ -26,6 +26,17 @@ type Link struct {
 	// directly for the rest.
 	Proxy string `yaml:"proxy"`
 
+	// TLS is how calls to this link use TLS (binkps): "pinned" (its
+	// certificate is kept on the first call and must not change),
+	// "verified" (checked against the system's certificate authorities and
+	// the host name), or "off". Default: plain, until the link announces
+	// TLS in a session checked by password; pinned from then on.
+	TLS string `yaml:"tls"`
+
+	// TLSPort is the link's TLS port. Default: the one it announced, or
+	// 24553.
+	TLSPort int `yaml:"tls_port"`
+
 	// ParsedAddress is the parsed version of the Address field.
 	// It is not loaded from yaml directly.
 	ParsedAddress *ftn.FidoAddress `yaml:"-"`
@@ -228,6 +239,22 @@ type Config struct {
 	// DialTimeout is the timeout in seconds for establishing an outgoing connection (default: 20)
 	DialTimeout int `yaml:"dial_timeout"`
 
+	// TLSPort is the port momail answers BinkP over TLS on (binkps; 24553
+	// by convention). momail announces it in its sessions, so other momails
+	// call it over TLS from then on. Default: 0, no TLS.
+	TLSPort int `yaml:"tls_port"`
+
+	// TLSCert and TLSKey are the certificate and key (PEM) for tls_port.
+	// When neither file exists, momail makes a self-signed pair there.
+	// Default: momail-tls.crt and momail-tls.key next to log_file.
+	TLSCert string `yaml:"tls_cert"`
+	TLSKey  string `yaml:"tls_key"`
+
+	// TLSState is the file momail keeps the links' TLS in: the ports they
+	// announced and their pinned certificates. Default: momail-tls.json
+	// next to log_file.
+	TLSState string `yaml:"tls_state"`
+
 	// TorProxy is Tor's SOCKS port (host:port, e.g. 127.0.0.1:9050), for
 	// calls to .onion hosts and links with proxy: tor. Default: none.
 	TorProxy string `yaml:"tor_proxy"`
@@ -357,6 +384,20 @@ func Load(path string) (*Config, error) {
 		cfg.DialTimeout = 20
 	}
 
+	logDir := filepath.Dir(cfg.LogFile)
+	if cfg.TLSCert == "" {
+		cfg.TLSCert = filepath.Join(logDir, "momail-tls.crt")
+	}
+	if cfg.TLSKey == "" {
+		cfg.TLSKey = filepath.Join(logDir, "momail-tls.key")
+	}
+	if cfg.TLSState == "" {
+		cfg.TLSState = filepath.Join(logDir, "momail-tls.json")
+	}
+	if cfg.TLSPort < 0 || cfg.TLSPort > 65535 {
+		return nil, fmt.Errorf("tls_port: %d is not a port", cfg.TLSPort)
+	}
+
 	if cfg.ProxyDialTimeout == 0 {
 		cfg.ProxyDialTimeout = 120
 	}
@@ -412,6 +453,17 @@ func Load(path string) (*Config, error) {
 		cfg.Links[i].ParsedAddress = addr
 		if err := cfg.checkProxy(&cfg.Links[i]); err != nil {
 			return nil, fmt.Errorf("link %s: %w", cfg.Links[i].Address, err)
+		}
+		switch strings.ToLower(cfg.Links[i].TLS) {
+		case "", "off", "pinned", "verified":
+			cfg.Links[i].TLS = strings.ToLower(cfg.Links[i].TLS)
+		case "auto":
+			cfg.Links[i].TLS = ""
+		default:
+			return nil, fmt.Errorf("link %s: tls: %q is not pinned, verified, off or auto", cfg.Links[i].Address, cfg.Links[i].TLS)
+		}
+		if p := cfg.Links[i].TLSPort; p < 0 || p > 65535 {
+			return nil, fmt.Errorf("link %s: tls_port: %d is not a port", cfg.Links[i].Address, p)
 		}
 	}
 
