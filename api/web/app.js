@@ -705,18 +705,55 @@ async function loadLinks() {
             el('td', {}, el('button', { class: 'linklike', type: 'button', onclick: () => showNodeInfo(l.address), text: l.address })),
             el('td', {}, l.host ? el('span', { class: 'filename nowrap', text: l.host }) : el('span', { class: 'muted', text: 'nodelist / DNS' })),
             el('td', {}, l.has_password ? badge('Yes', 'green') : badge('No', 'gray')),
+            tlsCell(l.tls || {}),
             el('td', {}, st.last_success ? [fmtRel(st.last_success), st.last_secure ? el('span', { class: 'detail', text: 'secure' }) : null] : el('span', { class: 'muted', text: 'never' })),
             el('td', {}, st.last_failure ? [fmtRel(st.last_failure), el('span', { class: 'detail bad', text: (st.failed_in_a_row > 1 ? st.failed_in_a_row + '× in a row: ' : '') + (st.last_error || '') })] : el('span', { class: 'muted', text: '–' })),
             el('td', {}, l.active ? badge('In session', 'blue') : queueCell),
-            el('td', {}, el('button', {
-                class: 'btn btn-primary btn-small', type: 'button', text: 'Call now',
-                disabled: l.active || (q && q.is_suspended) || (status && status.muted),
-                title: q ? 'Call now' : 'Creates a crash poll and calls now',
-                onclick: () => callNow(l.address),
-            })),
+            el('td', {}, el('div', { class: 'actions' },
+                el('button', {
+                    class: 'btn btn-primary btn-small', type: 'button', text: 'Call now',
+                    disabled: l.active || (q && q.is_suspended) || (status && status.muted),
+                    title: q ? 'Call now' : 'Creates a crash poll and calls now',
+                    onclick: () => callNow(l.address),
+                }),
+                l.tls && (l.tls.announced || l.tls.pin) ? el('button', {
+                    class: 'btn btn-ghost btn-small', type: 'button', text: 'Forget TLS',
+                    title: 'Forget the TLS port this link announced and its pinned certificate',
+                    onclick: () => forgetTLS(l),
+                }) : null)),
         );
     });
-    setRows(document.querySelector('#links-table tbody'), rows, 7, 'No links in config.yaml');
+    setRows(document.querySelector('#links-table tbody'), rows, 8, 'No links in config.yaml');
+}
+
+// tlsCell shows how momail calls a link: over TLS (where, and the pinned
+// certificate) or plain.
+function tlsCell(t) {
+    const when = (label, at) => at ? label + ' ' + new Date(at).toLocaleString() : '';
+    const detail = [];
+    if (t.port) detail.push('port ' + t.port);
+    if (t.pin) detail.push('pin ' + t.pin.slice(0, 16) + '…');
+    else if (t.port && t.mode !== 'verified') detail.push('pinned on the next call');
+    const title = [t.mode === 'auto' && t.announced ? 'Announced TLS on port ' + t.announced : '',
+        when('Learned', t.learned_at), t.pin ? 'Certificate SHA-256 ' + t.pin : '', when('Pinned', t.pinned_at)].filter(Boolean).join('\n');
+    let main;
+    if (t.mode === 'off') main = el('span', { class: 'muted', text: 'off' });
+    else if (t.port) main = badge(t.mode === 'verified' ? 'Verified' : t.mode === 'auto' ? 'Learned' : 'Pinned', 'green');
+    else main = el('span', { class: 'muted', text: 'plain' });
+    return el('td', { title: title || null }, main,
+        detail.length ? el('span', { class: 'detail filename', text: detail.join(' · ') }) : null,
+        t.error ? el('span', { class: 'detail bad', text: t.error }) : null);
+}
+
+async function forgetTLS(l) {
+    const auto = l.tls.mode === 'auto';
+    const text = 'Forget the TLS port ' + l.address + ' announced and the certificate pinned for it? ' +
+        (auto ? 'momail calls it plain until it announces TLS again, then pins the certificate it has then.'
+            : 'The next call over TLS pins the certificate it has then.') +
+        ' Do this when the link has a new certificate or no longer answers TLS.';
+    if (!await confirmDialog('Forget TLS', text, 'Forget', true)) return;
+    await act(api('/api/control', { method: 'POST', body: { action: 'forget_tls', address: l.address } }));
+    loadLinks();
 }
 
 /* ======================================================================= */

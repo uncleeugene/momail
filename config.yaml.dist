@@ -128,7 +128,8 @@ dial_timeout: 20
 #tls_cert: "./run/logs/momail-tls.crt"
 #tls_key: "./run/logs/momail-tls.key"
 # Where momail keeps the links' TLS: ports they announced, pinned
-# certificates. To accept a link's new certificate, remove its pin here.
+# certificates. To accept a link's new certificate, press Forget TLS on
+# the dashboard's Links tab (or remove its entry here).
 # Default: momail-tls.json next to log_file.
 #tls_state: "./run/logs/momail-tls.json"
 

@@ -389,6 +389,31 @@ components:
         active: { type: boolean }
         stats: { $ref: '#/components/schemas/NodeStat' }
         queue: { $ref: '#/components/schemas/QueueEntry' }
+        tls: { $ref: '#/components/schemas/LinkTLS' }
+
+    LinkTLS:
+      type: object
+      description: How momail calls the link (over TLS or plain) and what it learned of its TLS.
+      properties:
+        mode:
+          type: string
+          enum: [auto, pinned, verified, off]
+          description: The link's tls setting.
+        port:
+          type: integer
+          description: The port the next call goes to over TLS; absent for a plain call.
+          example: 24553
+        announced:
+          type: integer
+          description: The TLS port the link announced in a session.
+        learned_at: { type: string, format: date-time }
+        pin:
+          type: string
+          description: SHA-256 of the certificate pinned for the link, hex.
+        pinned_at: { type: string, format: date-time }
+        error:
+          type: string
+          description: Why tls_state could not be read, if it could not.
 
     DayStat:
       type: object
@@ -579,6 +604,9 @@ components:
         secure:
           type: boolean
           description: Authenticated by password.
+        tls:
+          type: string
+          description: BinkP over TLS, when the session used it (the TLS version and, for a pinned link, how its certificate was checked).
         files_sent: { type: integer }
         bytes_sent: { type: integer, format: int64 }
         files_received: { type: integer }
@@ -702,11 +730,13 @@ components:
             (tosser.command) to run; it returns at once, and the run is
             announced on /api/stream and in /api/status. Without a tosser it
             fails with 409. 'run' starts the job named in 'job' the same way
-            (404 for a job that is not configured).
-          enum: [force_scan, queue_poll, call_now, run_task, toss, run, mute, unmute, reload_config]
+            (404 for a job that is not configured). 'forget_tls' forgets
+            the TLS port the link at 'address' announced and the certificate
+            pinned for it.
+          enum: [force_scan, queue_poll, call_now, run_task, toss, run, mute, unmute, reload_config, forget_tls]
         address:
           type: string
-          description: The FidoNet address for the 'queue_poll' and 'call_now' actions.
+          description: The FidoNet address for the 'queue_poll', 'call_now' and 'forget_tls' actions.
           example: "2:5083/85.1"
         flavor:
           type: string

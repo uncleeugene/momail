@@ -535,6 +535,23 @@ func handleControl(w http.ResponseWriter, r *http.Request, cfg *config.Config, r
 		}
 		log.Println(logutil.Info("API: Call to %s requested", target))
 		writeOK(w, fmt.Sprintf("Calling %s", target))
+	case "forget_tls":
+		target, err := ftn.ParseFidoAddress(reqBody.Address, cfg.ParsedAddress.Zone)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid address: %v", err))
+			return
+		}
+		forgot, err := binkp.ForgetTLS(cfg, target.String())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !forgot {
+			writeOK(w, fmt.Sprintf("Nothing known about TLS for %s", target))
+			return
+		}
+		log.Println(logutil.Info("API: forgot the TLS port and certificate of %s", target))
+		writeOK(w, fmt.Sprintf("Forgot TLS for %s", target))
 	case "queue_poll":
 		if reqBody.Address == "" {
 			writeError(w, http.StatusBadRequest, "address is required for queue_poll")
