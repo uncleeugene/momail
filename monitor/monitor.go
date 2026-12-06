@@ -22,11 +22,14 @@ type SessionInfo struct {
 	// Error is why the session failed; empty when it did not.
 	Error string `json:"error,omitempty"`
 	// Secure is true when the session was authenticated by password.
-	Secure        bool  `json:"secure"`
-	FilesSent     int   `json:"files_sent"`
-	BytesSent     int64 `json:"bytes_sent"`
-	FilesReceived int   `json:"files_received"`
-	BytesReceived int64 `json:"bytes_received"`
+	Secure bool `json:"secure"`
+	// TLS describes the session's TLS ("TLS 1.3, pinned"); empty for a
+	// plain session.
+	TLS           string `json:"tls,omitempty"`
+	FilesSent     int    `json:"files_sent"`
+	BytesSent     int64  `json:"bytes_sent"`
+	FilesReceived int    `json:"files_received"`
+	BytesReceived int64  `json:"bytes_received"`
 	// Imported marks sessions taken over from the session log, which does
 	// not record security or error reasons.
 	Imported bool `json:"imported,omitempty"`

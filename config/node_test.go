@@ -220,3 +220,32 @@ func TestProxyInNode(t *testing.T) {
 		t.Errorf("proxies from node.yaml: %q %d %+v", c.TorProxy, c.ProxyDialTimeout, c.Links)
 	}
 }
+
+func TestTLSSettings(t *testing.T) {
+	write := func(body string) string {
+		p := t.TempDir() + "/config.yaml"
+		if err := os.WriteFile(p, []byte("address: 2:5083/85\nlog_file: /srv/logs/momail.log\n"+body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	c, err := Load(write("tls_port: 24553\nlinks:\n  - {address: 2:5083/444, host: a.example, tls: Pinned, tls_port: 24600}\n  - {address: 2:5083/555, host: b.example, tls: auto}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TLSPort != 24553 || c.TLSCert != "/srv/logs/momail-tls.crt" || c.TLSKey != "/srv/logs/momail-tls.key" || c.TLSState != "/srv/logs/momail-tls.json" {
+		t.Errorf("defaults: %d %s %s %s", c.TLSPort, c.TLSCert, c.TLSKey, c.TLSState)
+	}
+	if c.Links[0].TLS != "pinned" || c.Links[0].TLSPort != 24600 || c.Links[1].TLS != "" {
+		t.Errorf("links: %+v", c.Links)
+	}
+	for b, want := range map[string]string{
+		"links:\n  - {address: 2:5083/444, host: a.example, tls: yes}\n":        "not pinned",
+		"links:\n  - {address: 2:5083/444, host: a.example, tls_port: 70000}\n": "not a port",
+		"tls_port: -1\n": "not a port",
+	} {
+		if _, err := Load(write(b)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", b, err)
+		}
+	}
+}

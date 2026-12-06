@@ -625,7 +625,7 @@ function renderActive() {
             el('td', {}, fmtTime(s.started_at), el('span', { class: 'detail', 'data-since': s.started_at, text: fmtDuration(elapsed * 1000) })),
             el('td', {}, dirBadge(s.direction)),
             el('td', { text: s.remote }),
-            el('td', {}, badge(s.state, 'blue'), s.secure ? el('span', { class: 'detail', text: 'secure' }) : null),
+            el('td', {}, badge(s.state, 'blue'), s.secure || s.tls ? el('span', { class: 'detail', text: [s.secure ? 'secure' : '', s.tls || ''].filter(Boolean).join(' · ') }) : null),
             el('td', {}, el('span', { class: 'filename', text: s.current_file || '–' })),
             el('td', {}, progress),
             trafficCells(s),
@@ -643,7 +643,8 @@ function sessionRow(s, withSecurity) {
         el('td', {}, dirBadge(s.direction)),
         el('td', { text: s.remote }),
         resultCell(s),
-        withSecurity ? el('td', {}, s.secure ? badge('Secure', 'green') : (s.state === 'Finished' && !s.imported ? badge('Unprotected', 'gray') : el('span', { class: 'muted', title: s.imported ? 'Imported from the session log, which does not record this' : null, text: '–' }))) : null,
+        withSecurity ? el('td', {}, s.secure ? badge('Secure', 'green') : (s.state === 'Finished' && !s.imported ? badge('Unprotected', 'gray') : el('span', { class: 'muted', title: s.imported ? 'Imported from the session log, which does not record this' : null, text: '–' })),
+            s.tls ? el('span', { class: 'detail', title: 'BinkP over TLS', text: s.tls }) : null) : null,
         trafficCells(s),
     );
 }

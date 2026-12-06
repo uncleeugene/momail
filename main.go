@@ -275,6 +275,15 @@ func runDaemon(c *cli.Context, cfg *config.Config, cfgPath string) error {
 				log.Println(logutil.Error("BinkP server exited with error: %v", err))
 			}
 		}()
+		if cfg.TLSPort > 0 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := binkp.ServeTLS(serviceCtx, cfg); err != nil {
+					log.Println(logutil.Error("BinkP over TLS: %v", err))
+				}
+			}()
+		}
 
 		// Wait for reload signal or program exit
 		select {
