@@ -123,6 +123,11 @@ dial_timeout: 20
 # ignore): a momail calling it then remembers that and calls it over TLS
 # only, pinning its certificate. Default: 0, no TLS.
 #tls_port: 24553
+# The TLS port announced, when others reach tls_port at another number (a
+# port mapping, a router forwarding 443 to it). -1 announces nothing: momail
+# answers TLS, but other momails call it plain unless told otherwise.
+# Default: tls_port.
+#tls_announce_port: 443
 # The certificate and key (PEM). When neither file exists, momail makes a
 # self-signed pair. Default: momail-tls.crt and .key next to log_file.
 #tls_cert: "./run/logs/momail-tls.crt"

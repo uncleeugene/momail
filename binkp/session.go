@@ -532,8 +532,8 @@ func (s *Session) sendHandshake() error {
 	// passwords in plain text.
 	// Our TLS port, if we answer TLS: other mailers ignore the word.
 	announce := ""
-	if s.config.TLSPort > 0 {
-		announce = fmt.Sprintf(" %s%d", announceWord, s.config.TLSPort)
+	if p := announcedTLSPort(s.config); p > 0 {
+		announce = fmt.Sprintf(" %s%d", announceWord, p)
 	}
 	if !s.isOutgoing {
 		s.ourChallenge = generateChallenge()

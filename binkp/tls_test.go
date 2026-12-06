@@ -40,7 +40,7 @@ func waitListening(t *testing.T, port int) {
 
 // twoMomails is a momail answering (2:5020/1, with a TLS port) and one
 // calling it (2:5020/2), each with the other as a link with a password.
-func twoMomails(t *testing.T) (answer, call *config.Config, link *config.Link, restartTLS func()) {
+func twoMomails(t *testing.T, setup ...func(answer *config.Config)) (answer, call *config.Config, link *config.Link, restartTLS func()) {
 	t.Helper()
 	answer = testConfig(t, config.Link{Address: "2:5020/2", Password: "secret"})
 	answer.Port, answer.TLSPort = freePort(t), freePort(t)
@@ -52,6 +52,9 @@ func twoMomails(t *testing.T) (answer, call *config.Config, link *config.Link, r
 	call.TLSState = filepath.Join(t.TempDir(), "tls.json")
 	call.DialTimeout, call.ProxyDialTimeout = 5, 5
 	link = &call.Links[0]
+	for _, f := range setup {
+		f(answer)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -189,6 +192,41 @@ func TestParseAnnounce(t *testing.T) {
 	} {
 		if got := parseAnnounce(in); got != want {
 			t.Errorf("%q: %d, want %d", in, got, want)
+		}
+	}
+}
+
+// tls_announce_port: the caller learns the announced port, not tls_port;
+// -1 teaches nothing.
+func TestBinkpsAnnouncePort(t *testing.T) {
+	_, call, link, _ := twoMomails(t, func(a *config.Config) { a.TLSAnnouncePort = 443 })
+	if err := Dial(call, link); err != nil {
+		t.Fatal(err)
+	}
+	if peer := readPeers(t, call.TLSState)["2:5020/1"]; peer.Port != 443 {
+		t.Errorf("learned %+v, want port 443", peer)
+	}
+
+	answer, call, link, _ := twoMomails(t, func(a *config.Config) { a.TLSAnnouncePort = -1 })
+	if err := Dial(call, link); err != nil {
+		t.Fatal(err)
+	}
+	if peer := readPeers(t, call.TLSState)["2:5020/1"]; peer.Port != 0 {
+		t.Errorf("learned %+v with nothing announced", peer)
+	}
+	// The TLS port still answers a link told to use it.
+	link.TLS, link.TLSPort = "pinned", answer.TLSPort
+	if err := Dial(call, link); err != nil {
+		t.Errorf("TLS call: %v", err)
+	}
+}
+
+func TestAnnouncedTLSPort(t *testing.T) {
+	for _, c := range []struct{ port, announce, want int }{
+		{0, 0, 0}, {0, 443, 0}, {24553, 0, 24553}, {24553, 443, 443}, {24553, -1, 0},
+	} {
+		if got := announcedTLSPort(&config.Config{TLSPort: c.port, TLSAnnouncePort: c.announce}); got != c.want {
+			t.Errorf("%+v: %d", c, got)
 		}
 	}
 }
