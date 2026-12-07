@@ -15,6 +15,9 @@ jobs:
           - os: linux
             arch: amd64
             ext: ""
+          - os: linux
+            arch: arm64
+            ext: ""
           - os: windows
             arch: amd64
             ext: ".exe"
