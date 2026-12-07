@@ -81,6 +81,11 @@ or two more; Hydra, a few; the scheduler and nodelist side, one or two.
 
 ## Done
 
+### Release builds for linux/arm64
+
+The release workflow builds linux/arm64 too (PR #24), as the other programs
+do; 0.8.3-alpha got its zip by hand, built from the tag the same way.
+
 ### The `bbs` section (node configuration 1.1, momail 0.8.3-alpha)
 
 momail accepts avocado's `bbs` section in `node.yaml` and leaves it alone
