@@ -85,6 +85,9 @@ or two more; Hydra, a few; the scheduler and nodelist side, one or two.
 
 The release workflow builds linux/arm64 too (PR #24), as the other programs
 do; 0.8.3-alpha got its zip by hand, built from the tag the same way.
+Released as 0.8.4-alpha (same code). Its zips were built by hand from
+the tag: Actions would not start (the account is locked for billing).
+monode still builds 0.8.3-alpha.
 
 ### The `bbs` section (node configuration 1.1, momail 0.8.3-alpha)
 
