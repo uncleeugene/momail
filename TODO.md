@@ -81,7 +81,7 @@ or two more; Hydra, a few; the scheduler and nodelist side, one or two.
 
 ## Done
 
-### analyze_logs.py reads the configuration
+### analyze_logs.py reads the configuration (0.8.5-alpha)
 
 `-c` takes momail's config.yaml or the node's node.yaml and finds the
 session history as momail does (session_history, or sessions.jsonl beside
