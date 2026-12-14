@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timedelta
 from collections import defaultdict
 import json
+import os
 import urllib.request
 
 # momail's session history (session_history, sessions.jsonl by default) has
@@ -127,15 +128,101 @@ def get_todays_holiday(country_code):
         return None
     return None
 
+def yaml_scalar(value):
+    """A plain YAML scalar: without its comment and quotes."""
+    value = re.sub(r'\s+#.*$', '', value).strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
+        value = value[1:-1]
+    return value
+
+def yaml_keys(path, section=None):
+    """The scalar keys at the top of a YAML file, or of one of its top-level
+    sections: enough of YAML for momail's settings, without a YAML parser."""
+    keys, inside, indent = {}, section is None, None
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            if not line.strip() or line.lstrip().startswith('#'):
+                continue
+            depth = len(line) - len(line.lstrip(' '))
+            m = re.match(r'^\s*([A-Za-z_][\w-]*):(.*)$', line.rstrip('\n'))
+            if depth == 0:
+                if section is not None:
+                    inside = bool(m) and m.group(1) == section
+                    indent = None
+                    continue
+            if not inside or not m:
+                continue
+            if section is not None:
+                if indent is None:
+                    indent = depth
+                if depth != indent:
+                    continue
+            elif depth != 0:
+                continue
+            keys[m.group(1)] = yaml_scalar(m.group(2))
+    return keys
+
+# Where the history was looked for before -c: a momail started from here.
+OLD_DEFAULT = './run/logs/sessions.jsonl'
+
+def config_places():
+    """Where momail looks for its configuration when none is given with -c."""
+    for env in ('MOMAIL_CONFIG', 'FTN_CONFIG'):
+        if os.environ.get(env):
+            return [os.environ[env]]
+    places = ['config.yaml']
+    if os.name == 'nt':
+        if os.environ.get('APPDATA'):
+            places.append(os.path.join(os.environ['APPDATA'], 'ftn', 'node.yaml'))
+        return places
+    xdg = os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+    return places + [os.path.join(xdg, 'ftn', 'node.yaml'), '/etc/ftn/node.yaml']
+
+def history_from_config(path):
+    """The session history momail keeps, as its configuration says: momail's
+    own config.yaml, or a node.yaml (the mailer section). session_history,
+    or sessions.jsonl beside log_file (momail.log by default)."""
+    try:
+        top = yaml_keys(path)
+    except OSError as e:
+        sys.exit(f"Error: {path}: {e.strerror}")
+    is_node = 'node' in top
+    keys = yaml_keys(path, 'mailer') if is_node else top
+    history = keys.get('session_history', '')
+    if history == 'off':
+        sys.exit(f"Error: {path} turns the session history off (session_history: off).")
+    if not history:
+        history = os.path.join(os.path.dirname(keys.get('log_file') or 'momail.log'), 'sessions.jsonl')
+    return history
+
 def main():
-    parser = argparse.ArgumentParser(description="Analyze momail's sessions.")
-    parser.add_argument('logfile', nargs='?', default='./run/logs/sessions.jsonl',
+    parser = argparse.ArgumentParser(
+        description="Analyze momail's sessions.",
+        epilog='Without a file or -c, the configuration is found as momail finds it: '
+               'MOMAIL_CONFIG, FTN_CONFIG, config.yaml here, then the node configuration '
+               '(~/.config/ftn/node.yaml, /etc/ftn/node.yaml); without one, ' + OLD_DEFAULT + '.')
+    parser.add_argument('logfile', nargs='?',
                         help="momail's session history (sessions.jsonl, next to the log by default); "
                              'an old session.log or the main log also works')
+    parser.add_argument('-c', '--config',
+                        help="momail's configuration or the node's node.yaml, to find the session history")
     parser.add_argument('--hours', type=int, default=24, help='Analyze last N hours (default: 24)')
     # Add country argument for holiday check, default to Kazakhstan based on user context
     parser.add_argument('--country', type=str, help='Country code for holiday lookup (e.g., US, GB, KZ)')
     args = parser.parse_args()
+
+    if args.logfile and args.config:
+        parser.error('give a file or -c, not both')
+    if not args.logfile:
+        config = args.config
+        if not config:
+            config = next((p for p in config_places() if os.path.exists(p)), None)
+        if config:
+            args.logfile = history_from_config(config)
+        elif os.path.exists(OLD_DEFAULT):
+            args.logfile = OLD_DEFAULT
+        else:
+            parser.error('no configuration found: give one with -c, or the session history file')
 
     try:
         with open(args.logfile, 'r') as f:

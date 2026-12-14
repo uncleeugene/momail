@@ -81,6 +81,13 @@ or two more; Hydra, a few; the scheduler and nodelist side, one or two.
 
 ## Done
 
+### analyze_logs.py reads the configuration
+
+`-c` takes momail's config.yaml or the node's node.yaml and finds the
+session history as momail does (session_history, or sessions.jsonl beside
+log_file; in node.yaml, the mailer section). Without -c or a file it looks
+where momail does, then falls back to ./run/logs/sessions.jsonl.
+
 ### Release builds for linux/arm64
 
 The release workflow builds linux/arm64 too (PR #24), as the other programs

@@ -140,7 +140,7 @@ The dashboard allows you to:
 *   **Follow the live log:** pause it, filter by level, search, and download it.
 *   **Control the mailer:** rescan, mute, reload the configuration. Dark mode follows the system and can be switched.
 
-**Statistics in a terminal.** `analyze_logs.py` (in the release zips) prints the last day's sessions from the session history: totals, traffic per link, why sessions failed, and a timeline. `python3 analyze_logs.py run/logs/sessions.jsonl --hours 48`. It also reads the old `session.log`.
+**Statistics in a terminal.** `analyze_logs.py` (in the release zips) prints the last day's sessions from the session history: totals, traffic per link, why sessions failed, and a timeline. `python3 analyze_logs.py -c /etc/ftn/node.yaml --hours 48` finds the history the way momail does: from `session_history`, or `sessions.jsonl` beside `log_file`, in momail's own `config.yaml` or the node's `node.yaml`. Without `-c` it looks where momail looks (`MOMAIL_CONFIG`, `FTN_CONFIG`, `config.yaml` here, `~/.config/ftn/node.yaml`, `/etc/ftn/node.yaml`), and a file can also be named: `python3 analyze_logs.py run/logs/sessions.jsonl`. It also reads the old `session.log`.
 
 **Security.** Without an `api_token`, the API and dashboard only listen on `127.0.0.1` and only answer requests addressed to `localhost`. That protects them against other web sites (cross-site requests, DNS rebinding). To reach the dashboard from another machine, set an `api_token`. With a token, the API listens on all interfaces; `api_listen` overrides the address either way. Requests that change anything must be JSON and come from the dashboard's own origin.
 
